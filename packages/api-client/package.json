@@ -1,0 +1,17 @@
+{
+  "name": "@sw-analytics/api-client",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "scripts": {
+    "generate": "bun run generate.ts",
+    "build": "bun run generate && tsc",
+    "check": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "openapi-typescript": "^7.0.0",
+    "typescript": "^5.7.0"
+  }
+}

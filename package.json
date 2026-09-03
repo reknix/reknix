@@ -1,0 +1,8 @@
+{
+  "name": "sw-analytics",
+  "private": true,
+  "workspaces": [
+    "apps/*",
+    "packages/*"
+  ]
+}

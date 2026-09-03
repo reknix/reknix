@@ -1,0 +1,65 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "sw-analytics-rs"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.94"
+description = "reknix — high-throughput game analytics: event ingest (COPY), stats, metrics (Rust)"
+license = "AGPL-3.0"
+repository = "https://github.com/reknix/reknix"
+keywords = ["analytics", "events", "telemetry", "ingest"]
+categories = ["web-programming::http-server"]
+
+[target.'cfg(target_env = "musl")'.dependencies]
+mimalloc = { version = "0.1", default-features = false, features = ["secure"] }
+
+[dependencies]
+anyhow = "1.0"
+aws-sdk-s3 = { version = "1.144", optional = true, default-features = false, features = ["rt-tokio", "rustls"] }
+axum = "0.8"
+bytes = "1"
+dashmap = "6"
+futures-util = "0.3"
+prometheus = "0.14"
+rust-embed = "8"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sqlx = { version = "0.9", default-features = false, features = ["runtime-tokio", "tls-rustls", "postgres", "macros", "migrate", "time", "uuid", "json", "derive"] }
+subtle = "2.6"
+thiserror = "2"
+time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde", "serde-well-known"] }
+tokio = { version = "1", features = ["full"] }
+tower = "0.5"
+tower-http = { version = "0.7", features = ["catch-panic", "compression-gzip", "compression-zstd", "request-id", "timeout", "trace"] }
+utoipa = { version = "5", features = ["axum_extras", "time", "uuid"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1", features = ["v4", "serde"] }
+
+[dev-dependencies]
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+all = "warn"
+unused_async = "warn"
+dbg_macro = "deny"
+todo = "deny"
+
+[features]
+default = ["s3"]
+s3 = ["dep:aws-sdk-s3"]
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+strip = "symbols"
+
+[profile.dev]
+opt-level = 1

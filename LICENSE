@@ -1,0 +1,19 @@
+# SW Analytics — License
+
+**Status: PLACEHOLDER — to be finalized before public release.**
+
+The **server** (everything under `apps/api/` and the OpenAPI contract used by the
+server and SDKs) will be licensed under the **GNU Affero General Public License
+v3.0 (AGPL-3.0)** to protect the gated SaaS and uphold network copyleft.
+
+The **game-engine SDKs** will be licensed under the **MIT License** for
+maximum compatibility with Unity/Unreal/Godot/Bevy.
+
+SaaS-specific / enterprise code ships in a separate private repository and is
+not open source.
+
+A Contributor License Agreement (CLA) will be required before accepting
+external contributions (so the AGPL code can be licensed commercially later).
+
+This file must be replaced with the full AGPL-3.0 text and headers before
+the repository is published.

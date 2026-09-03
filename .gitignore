@@ -1,0 +1,19 @@
+# Rust
+/target
+/.sqlx/tmp
+*.bak
+
+# JS/TS
+node_modules/
+.svelte-kit/
+dist/
+.bun/
+
+# IDE
+.vscode/
+.idea/
+
+# Misc
+*.log
+.env
+.env.local

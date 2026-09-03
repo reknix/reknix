@@ -1,0 +1,508 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "SW Analytics API",
+    "description": "High-throughput analytics event ingestion and stats API",
+    "license": {
+      "name": "MIT OR Apache-2.0",
+      "identifier": "MIT OR Apache-2.0"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/events": {
+      "post": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Ingests one event batch. Enforces the configured body budget (in lieu of a\nstatically-known `DefaultBodyLimit`), parses and validates the payload,\nrolls batch defaults down onto each event, then queues a player-refresh job\nwhen the batch names a player.",
+        "operationId": "ingest_events",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EventBatch"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Events accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Unauthorized",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "413": {
+            "description": "Payload too large",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Invalid body or missing fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "x_game_key": []
+          }
+        ]
+      }
+    },
+    "/games": {
+      "get": {
+        "tags": [
+          "games"
+        ],
+        "summary": "Lists all registered games.",
+        "operationId": "list_games",
+        "responses": {
+          "200": {
+            "description": "List of registered games",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/games/{game_id}/events": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "Most recent events for one game.",
+        "operationId": "latest_events",
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "path",
+            "description": "Game identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Max events to return (1-500, default 50)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Recent events for the game",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Query timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness check against the database pool.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Service healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service degraded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/stats": {
+      "get": {
+        "tags": [
+          "stats"
+        ],
+        "summary": "Aggregated stats for one game over a configurable lookback window.",
+        "operationId": "get_stats",
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "query",
+            "description": "Game identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Lookback window in days (1-365, default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Aggregated game statistics",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Missing game_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Query timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "DailyStat": {
+        "type": "object",
+        "description": "One day of aggregated activity.",
+        "required": [
+          "date",
+          "events",
+          "sessions",
+          "players"
+        ],
+        "properties": {
+          "date": {
+            "type": "string"
+          },
+          "events": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "players": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "sessions": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Event": {
+        "type": "object",
+        "description": "A single analytics event reported by a game client.",
+        "properties": {
+          "app_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "game_id": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "params": {},
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "player_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          },
+          "timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EventBatch": {
+        "type": "object",
+        "description": "The request body accepted by `POST /api/v1/events`. Batch-level fields are\nrolled down onto every event in the batch.",
+        "required": [
+          "game_id"
+        ],
+        "properties": {
+          "app_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "country": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Event"
+            }
+          },
+          "game_id": {
+            "type": "string"
+          },
+          "os_version": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "platform": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "player_id": {
+            "type": "string"
+          },
+          "session_id": {
+            "type": "string"
+          }
+        },
+        "additionalProperties": false
+      },
+      "EventTypeCount": {
+        "type": "object",
+        "description": "One entry in the per-event-type breakdown.",
+        "required": [
+          "event_type",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "event_type": {
+            "type": "string"
+          }
+        }
+      },
+      "Game": {
+        "type": "object",
+        "description": "A registered game namespace.",
+        "required": [
+          "game_id",
+          "name",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "game_id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "GameStats": {
+        "type": "object",
+        "description": "The aggregated view returned by `GET /api/v1/stats`.",
+        "required": [
+          "game_id",
+          "total_events",
+          "total_sessions",
+          "total_players",
+          "active_today",
+          "active_7days",
+          "active_30days",
+          "events_by_type",
+          "daily_stats"
+        ],
+        "properties": {
+          "active_30days": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "active_7days": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "active_today": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "daily_stats": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DailyStat"
+            }
+          },
+          "events_by_type": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EventTypeCount"
+            }
+          },
+          "game_id": {
+            "type": "string"
+          },
+          "total_events": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_players": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "total_sessions": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Response": {
+        "type": "object",
+        "description": "The uniform API envelope used by every endpoint.",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "data": {},
+          "error": {
+            "type": "string"
+          },
+          "message": {
+            "type": "string"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        }
+      }
+    }
+  },
+  "tags": [
+    {
+      "name": "health",
+      "description": "Health check endpoints"
+    },
+    {
+      "name": "games",
+      "description": "Game registry endpoints"
+    },
+    {
+      "name": "stats",
+      "description": "Statistics endpoints"
+    },
+    {
+      "name": "events",
+      "description": "Event ingestion and query endpoints"
+    }
+  ]
+}
