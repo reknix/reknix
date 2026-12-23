@@ -16,8 +16,6 @@ if [ ! -f .env ]; then
 	(
 		umask 077
 		{
-			echo "# Goes into your games. It can only write events."
-			echo "API_KEY=$(key)"
 			echo "# Opens the dashboard. Keep it private."
 			echo "ADMIN_KEY=$(key)"
 			echo "DB_PASSWORD=$(key)"
@@ -42,4 +40,4 @@ url=http://localhost:8080
 [ -z "$domain" ] || url=https://$domain
 echo
 echo "reknix is running: $url"
-echo "The keys are in $(pwd)/.env"
+echo "Sign in with the ADMIN_KEY from $(pwd)/.env, then add your game to get its key."

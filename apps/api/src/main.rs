@@ -4,6 +4,7 @@
 //! retention worker and the HTTP router, then serves with graceful shutdown.
 //! Mirrors `cmd/server/main.go` of the Go implementation.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -14,7 +15,7 @@ use tracing_subscriber::EnvFilter;
 
 use sw_analytics_rs::archive::{Archive, NullArchive};
 use sw_analytics_rs::config::{Config, StorageConfig};
-use sw_analytics_rs::handler::{AppState, PlayerUpdate, router, spawn_player_drain};
+use sw_analytics_rs::handler::{AppState, Limits, PlayerUpdate, router, spawn_player_drain};
 use sw_analytics_rs::metrics::Metrics;
 use sw_analytics_rs::store::AnalyticsStore;
 use sw_analytics_rs::worker::Worker;
@@ -32,8 +33,8 @@ async fn main() -> anyhow::Result<()> {
     init_tracing(&cfg);
     info!(port = cfg.server.port, "sw-analytics-rs starting");
 
-    if cfg.auth.api_key.is_empty() {
-        warn!("API_KEY is not set: anyone can write events");
+    if !cfg.auth.api_key.is_empty() {
+        info!("API_KEY is set: it can write to every game. Remove it once each game has its own key");
     }
     if cfg.auth.admin_key.is_empty() {
         warn!("ADMIN_KEY is not set: the dashboard and all read endpoints are closed");
@@ -55,6 +56,7 @@ async fn main() -> anyhow::Result<()> {
         store: store.clone(),
         cfg: Arc::new(cfg.clone()),
         metrics: metrics.clone(),
+        limits: Arc::new(Limits::new(&cfg.limits)),
         player_tx,
     };
     let player_drain = spawn_player_drain(state.clone(), player_rx);
@@ -68,8 +70,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let worker_handle = worker.spawn(shutdown_tx.subscribe());
 
-    let app = router(state.cfg.clone())
-        .with_state(state)
+    let app = router(state)
         .layer(tower_http::catch_panic::CatchPanicLayer::new())
         .layer(tower_http::compression::CompressionLayer::new().gzip(true));
     let listener = TcpListener::bind(("0.0.0.0", cfg.server.port)).await?;
@@ -77,7 +78,7 @@ async fn main() -> anyhow::Result<()> {
     info!(addr = %addr, "listening");
 
     let signal_tx = shutdown_tx.clone();
-    axum::serve(listener, app)
+    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(async move {
             wait_for_shutdown_signal().await;
             let _ = signal_tx.send(());

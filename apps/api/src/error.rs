@@ -37,7 +37,23 @@ pub const MISSING_STATS_GAME_ID: ApiError = ApiError {
 };
 pub const UNAUTHORIZED: ApiError = ApiError {
     status: StatusCode::UNAUTHORIZED,
-    message: "invalid or missing API key",
+    message: "invalid or missing game key",
+};
+pub const WRONG_GAME: ApiError = ApiError {
+    status: StatusCode::FORBIDDEN,
+    message: "this key belongs to another game",
+};
+pub const INVALID_GAME_ID: ApiError = ApiError {
+    status: StatusCode::BAD_REQUEST,
+    message: "game_id must be 1 to 64 letters, digits, '-', '_' or '.'",
+};
+pub const UNKNOWN_KEY: ApiError = ApiError {
+    status: StatusCode::NOT_FOUND,
+    message: "this game has no such key",
+};
+pub const TOO_MUCH_DATA: ApiError = ApiError {
+    status: StatusCode::TOO_MANY_REQUESTS,
+    message: "too much data in a short time, try again later",
 };
 pub const ADMIN_REQUIRED: ApiError = ApiError {
     status: StatusCode::UNAUTHORIZED,

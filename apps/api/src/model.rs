@@ -146,6 +146,8 @@ pub struct Game {
     pub name: String,
     #[serde(serialize_with = "serialize_timestamp")]
     pub created_at: OffsetDateTime,
+    /// Keys that can write events for this game.
+    pub keys: Vec<String>,
 }
 
 /// The aggregated view returned by `GET /api/v1/stats`.

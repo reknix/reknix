@@ -12,6 +12,7 @@ pub struct Config {
     pub database: DatabaseConfig,
     pub storage: StorageConfig,
     pub auth: AuthConfig,
+    pub limits: LimitConfig,
     pub log: LogConfig,
 }
 
@@ -61,13 +62,25 @@ pub struct StorageConfig {
     pub use_ssl: bool,
 }
 
-/// The two keys the API knows.
+/// How much event data the server accepts, in KB per minute. 0 is no limit.
+#[derive(Debug, Clone)]
+pub struct LimitConfig {
+    /// For one address. Many players can share one on a mobile network.
+    pub ip_kb: u32,
+    pub game_kb: u32,
+    /// Take the address from `X-Forwarded-For`. Only safe behind a proxy.
+    pub trust_proxy: bool,
+}
+
+/// The keys from the environment. Each game's own key is in the database.
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
-    /// Sent by games to write events. It ships inside every game, so treat it
-    /// as public: it must never open a read endpoint. Empty accepts all writes.
+    /// Optional key that can write to every game. It ships inside games, so
+    /// treat it as public: it must never open a read endpoint. Prefer a key
+    /// per game.
     pub api_key: String,
-    /// Opens the read endpoints (stats, games, events). Empty keeps them closed.
+    /// Opens the read endpoints (stats, games, events) and the management of
+    /// game keys. Empty keeps them closed.
     pub admin_key: String,
 }
 
@@ -110,6 +123,11 @@ impl Config {
             auth: AuthConfig {
                 api_key: env_string("API_KEY", ""),
                 admin_key: env_string("ADMIN_KEY", ""),
+            },
+            limits: LimitConfig {
+                ip_kb: env_u32("LIMIT_IP_KB_PER_MINUTE", 2_000),
+                game_kb: env_u32("LIMIT_GAME_KB_PER_MINUTE", 20_000),
+                trust_proxy: env_bool("TRUST_PROXY", false),
             },
             log: LogConfig {
                 level: env_string("LOG_LEVEL", "info"),

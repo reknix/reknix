@@ -49,6 +49,11 @@ The read endpoints (`/games`, `/stats`, `/games/{game_id}/events`) need
 `Authorization: Bearer <ADMIN_KEY>` and answer 401 without it. The dashboard asks
 for this key and keeps it for the browser tab only.
 
+Each game has its own write keys (`games.write_keys`). The server keeps them in
+memory and reads them again every 30 seconds, so a key deleted through one
+instance stops working on the others within that time. The limits are also kept
+in memory, so each instance counts on its own.
+
 An event with an empty type, a too long field or a NUL character gets a 400 for
 the whole batch.
 
@@ -101,8 +106,11 @@ Read from environment variables in `Config::from_env`, validated at startup.
 | `STORAGE_SECRET_KEY`   | `""`                                                               | Credential secret key                    |
 | `STORAGE_REGION`       | `auto`                                                             | Endpoint region (see divergences)        |
 | `STORAGE_USE_SSL`      | `true`                                                             | Use `https` URLs                         |
-| `API_KEY`              | `""` (empty lets anyone write)                                     | Key games send to write events. It ships inside the game, so it is not a secret |
-| `ADMIN_KEY`            | `""` (empty closes all reads)                                      | Key for the dashboard and read endpoints. Must differ from `API_KEY` |
+| `API_KEY`              | `""` (only game keys can write)                                     | Optional key that can write to every game. Prefer a key per game |
+| `ADMIN_KEY`            | `""` (empty closes all reads)                                      | Key for the dashboard, the read endpoints and the game keys. Must differ from `API_KEY` |
+| `LIMIT_IP_KB_PER_MINUTE`   | `2000`                                                         | Event data accepted from one address (an IPv6 /64 counts as one). 0 is no limit |
+| `LIMIT_GAME_KB_PER_MINUTE` | `20000`                                                        | Event data accepted for one game. 0 is no limit |
+| `TRUST_PROXY`          | `false`                                                            | Take the address from the last `X-Forwarded-For` entry. Only set it behind a proxy |
 | `LOG_LEVEL`            | `info`                                                             | Tracing filter level                     |
 
 ## Operations
