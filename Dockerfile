@@ -3,7 +3,7 @@
 # The dashboard
 FROM oven/bun:1-alpine AS web
 WORKDIR /src
-COPY package.json bun.lock turbo.json ./
+COPY package.json bun.lock ./
 COPY apps/web apps/web
 COPY packages packages
 RUN bun install --frozen-lockfile && bun --cwd apps/web run build

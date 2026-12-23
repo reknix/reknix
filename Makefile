@@ -1,7 +1,7 @@
 .PHONY: dev dev-api dev-web build build-web test lint gen-api fmt clean install
 
 dev: install
-	bun run dev
+	$(MAKE) -j2 dev-api dev-web
 
 dev-api:
 	cd apps/api && cargo watch -x run
