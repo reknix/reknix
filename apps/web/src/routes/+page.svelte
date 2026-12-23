@@ -60,7 +60,10 @@
         ]}
       />
     </Card>
-    <Card title="Players who come back" note="Of the players who started, how many played again exactly that many days later.">
+    <Card
+      title="Players who come back"
+      note="Of the players who started, how many played again exactly that many days later."
+    >
       {#if retention.length > 0}
         <ColumnChart
           label="Players who come back"

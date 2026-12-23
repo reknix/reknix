@@ -7,13 +7,13 @@ use std::sync::Arc;
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use reknix::config::Config;
+use reknix::handler::{AppState, Limits, router};
+use reknix::metrics::Metrics;
+use reknix::store::AnalyticsStore;
+use reknix::worker::Leader;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
-use sw_analytics_rs::config::Config;
-use sw_analytics_rs::handler::{AppState, Limits, router};
-use sw_analytics_rs::metrics::Metrics;
-use sw_analytics_rs::store::AnalyticsStore;
-use sw_analytics_rs::worker::Leader;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
@@ -26,7 +26,10 @@ async fn app(admin_key: &str) -> (axum::Router, Arc<AnalyticsStore>) {
     app_with(admin_key, |_| {}).await
 }
 
-async fn app_with(admin_key: &str, change: impl FnOnce(&mut Config)) -> (axum::Router, Arc<AnalyticsStore>) {
+async fn app_with(
+    admin_key: &str,
+    change: impl FnOnce(&mut Config),
+) -> (axum::Router, Arc<AnalyticsStore>) {
     let mut cfg = Config::from_env().unwrap();
     cfg.database.dsn = dsn();
     cfg.database.migration_dsn = None;
@@ -37,7 +40,12 @@ async fn app_with(admin_key: &str, change: impl FnOnce(&mut Config)) -> (axum::R
     let cfg = Arc::new(cfg);
     let store = Arc::new(AnalyticsStore::connect(&cfg.database).await.unwrap());
     let limits = Arc::new(Limits::new(&cfg.limits));
-    let state = AppState { store: store.clone(), cfg, metrics: Metrics::new(), limits };
+    let state = AppState {
+        store: store.clone(),
+        cfg,
+        metrics: Metrics::new(),
+        limits,
+    };
     (router(state), store)
 }
 
@@ -56,7 +64,10 @@ fn post(body: Value, key: &str) -> Request<Body> {
 }
 
 fn get(path: &str, auth: &str) -> Request<Body> {
-    Request::get(path).header("authorization", auth).body(Body::empty()).unwrap()
+    Request::get(path)
+        .header("authorization", auth)
+        .body(Body::empty())
+        .unwrap()
 }
 
 #[tokio::test]
@@ -66,22 +77,55 @@ async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {
     let batch = json!({"game_id": "t-flow", "session_id": "s1", "player_id": "p1", "events": [
         {"event_type": "level_start", "params": {"text": "tab\t \\ \n \"é\""}}, {"event_type": "level_end"}]});
 
-    assert_eq!(call(&app, post(batch.clone(), "wrong")).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(&app, post(batch.clone(), "wrong")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
     assert_eq!(call(&app, post(batch, "write")).await.0, StatusCode::OK);
 
-    for path in ["/api/v1/games", "/api/v1/stats?game_id=t-flow", "/api/v1/games/t-flow/events"] {
+    for path in [
+        "/api/v1/games",
+        "/api/v1/stats?game_id=t-flow",
+        "/api/v1/games/t-flow/events",
+    ] {
         for auth in ["", "Bearer ", "Bearer write", "read"] {
-            assert_eq!(call(&app, get(path, auth)).await.0, StatusCode::UNAUTHORIZED, "{path} {auth:?}");
+            assert_eq!(
+                call(&app, get(path, auth)).await.0,
+                StatusCode::UNAUTHORIZED,
+                "{path} {auth:?}"
+            );
         }
-        assert_eq!(call(&app, get(path, "Bearer read")).await.0, StatusCode::OK, "{path}");
+        assert_eq!(
+            call(&app, get(path, "Bearer read")).await.0,
+            StatusCode::OK,
+            "{path}"
+        );
     }
     let (_, stats) = call(&app, get("/api/v1/stats?game_id=t-flow", "Bearer read")).await;
     assert_eq!(stats["data"]["active_today"], 1);
-    assert!(last(&stats["data"]["daily_stats"])["events"].as_i64().unwrap() >= 2);
-    let (_, latest) = call(&app, get("/api/v1/games/t-flow/events?limit=2", "Bearer read")).await;
+    assert!(
+        last(&stats["data"]["daily_stats"])["events"]
+            .as_i64()
+            .unwrap()
+            >= 2
+    );
+    let (_, latest) = call(
+        &app,
+        get("/api/v1/games/t-flow/events?limit=2", "Bearer read"),
+    )
+    .await;
     let latest = latest["data"].as_array().unwrap();
-    assert!(latest.iter().any(|e| e["params"] == json!({"text": "tab\t \\ \n \"é\""})), "{latest:?}");
-    assert!(latest.iter().any(|e| e["params"] == json!({}) && e["session_id"] == "s1" && e["player_id"] == "p1"));
+    assert!(
+        latest
+            .iter()
+            .any(|e| e["params"] == json!({"text": "tab\t \\ \n \"é\""})),
+        "{latest:?}"
+    );
+    assert!(
+        latest
+            .iter()
+            .any(|e| e["params"] == json!({}) && e["session_id"] == "s1" && e["player_id"] == "p1")
+    );
 }
 
 fn last(list: &Value) -> &Value {
@@ -92,7 +136,11 @@ fn last(list: &Value) -> &Value {
 async fn fresh(game_id: &str) -> PgConnection {
     let mut db = PgConnection::connect(&dsn()).await.unwrap();
     let sql = "DELETE FROM games.game_registry WHERE game_id = $1";
-    sqlx::query(sql).bind(game_id).execute(&mut db).await.unwrap();
+    sqlx::query(sql)
+        .bind(game_id)
+        .execute(&mut db)
+        .await
+        .unwrap();
     db
 }
 
@@ -114,7 +162,12 @@ async fn stats_count_active_new_and_returning_players() {
     fresh(game).await;
     // a: day 3 and day 2 (back after 1 day). b: day 3 only. c: today.
     for (player, days_ago) in [("a", 3), ("a", 2), ("b", 3), ("c", 0)] {
-        assert_eq!(call(&app, post(session(game, player, days_ago), "write")).await.0, StatusCode::OK);
+        assert_eq!(
+            call(&app, post(session(game, player, days_ago), "write"))
+                .await
+                .0,
+            StatusCode::OK
+        );
     }
     // Ten more versions, each with an own player: only the most common are listed.
     for i in 0..10 {
@@ -135,17 +188,35 @@ async fn stats_count_active_new_and_returning_players() {
     let more = json!({"game_id": game, "player_id": "c", "session_id": "c-0", "events": [{"event_type": "extra"}]});
     assert_eq!(call(&app, post(more, "write")).await.0, StatusCode::OK);
 
-    let (_, body) = call(&app, get("/api/v1/stats?game_id=t-stats&days=7", "Bearer read")).await;
+    let (_, body) = call(
+        &app,
+        get("/api/v1/stats?game_id=t-stats&days=7", "Bearer read"),
+    )
+    .await;
     let stats = &body["data"];
     assert_eq!(stats["active_7days"], 4);
-    assert_eq!(stats["platforms"], json!([{"name": "android", "players": 4}]));
+    assert_eq!(
+        stats["platforms"],
+        json!([{"name": "android", "players": 4}])
+    );
     let days = stats["daily_stats"].as_array().unwrap();
     assert_eq!(days.len(), 7, "days without players are there too");
-    let sum = |field: &str| days.iter().map(|day| day[field].as_i64().unwrap()).sum::<i64>();
-    assert_eq!((sum("new_players"), sum("sessions"), sum("events")), (4, 5, 11));
+    let sum = |field: &str| {
+        days.iter()
+            .map(|day| day[field].as_i64().unwrap())
+            .sum::<i64>()
+    };
+    assert_eq!(
+        (sum("new_players"), sum("sessions"), sum("events")),
+        (4, 5, 11)
+    );
     assert!((2400..2460).contains(&sum("seconds")), "{}", sum("seconds"));
     let first = &stats["retention"][0];
-    assert_eq!((first["day"].as_i64(), first["players"].as_i64()), (Some(1), Some(2)), "c and d started today: too early");
+    assert_eq!(
+        (first["day"].as_i64(), first["players"].as_i64()),
+        (Some(1), Some(2)),
+        "c and d started today: too early"
+    );
     assert_eq!(first["returned"], 1);
 }
 
@@ -156,19 +227,49 @@ async fn event_pages_show_types_days_and_params() {
     let game = "t-events";
     fresh(game).await;
     for days_ago in 0..3 {
-        assert_eq!(call(&app, post(session(game, "a", days_ago), "write")).await.0, StatusCode::OK);
+        assert_eq!(
+            call(&app, post(session(game, "a", days_ago), "write"))
+                .await
+                .0,
+            StatusCode::OK
+        );
     }
     let future = json!({"game_id": game, "events": [{"event_type": "end", "timestamp": "2099-01-01T00:00:00Z"}]});
     assert_eq!(call(&app, post(future, "write")).await.0, StatusCode::OK);
-    let (_, types) = call(&app, get("/api/v1/games/t-events/event-types?days=7", "Bearer read")).await;
-    assert_eq!(types["data"], json!([{"event_type": "end", "count": 3}, {"event_type": "start", "count": 3}]));
+    let (_, types) = call(
+        &app,
+        get("/api/v1/games/t-events/event-types?days=7", "Bearer read"),
+    )
+    .await;
+    assert_eq!(
+        types["data"],
+        json!([{"event_type": "end", "count": 3}, {"event_type": "start", "count": 3}])
+    );
 
-    let (_, body) = call(&app, get("/api/v1/games/t-events/event-types/end?days=7", "Bearer read")).await;
+    let (_, body) = call(
+        &app,
+        get(
+            "/api/v1/games/t-events/event-types/end?days=7",
+            "Bearer read",
+        ),
+    )
+    .await;
     let detail = &body["data"];
     assert_eq!(detail["sampled"], 3);
-    assert_eq!(detail["daily"].as_array().unwrap().iter().map(|day| day["count"].as_i64().unwrap()).sum::<i64>(), 3);
+    assert_eq!(
+        detail["daily"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|day| day["count"].as_i64().unwrap())
+            .sum::<i64>(),
+        3
+    );
     assert_eq!(detail["params"][0]["numbers"]["max"], 2.0);
-    assert_eq!(detail["params"][1]["totals"], json!([{"name": "blade", "count": 6.0}]));
+    assert_eq!(
+        detail["params"][1]["totals"],
+        json!([{"name": "blade", "count": 6.0}])
+    );
 }
 
 #[tokio::test]
@@ -178,10 +279,19 @@ async fn old_sessions_are_deleted_but_their_totals_stay() {
     let game = "t-expire";
     let mut db = fresh(game).await;
     for (player, days_ago) in [("a", 80), ("b", 80), ("a", 0)] {
-        assert_eq!(call(&app, post(session(game, player, days_ago), "write")).await.0, StatusCode::OK);
+        assert_eq!(
+            call(&app, post(session(game, player, days_ago), "write"))
+                .await
+                .0,
+            StatusCode::OK
+        );
     }
     let stats = || async {
-        let (_, body) = call(&app, get("/api/v1/stats?game_id=t-expire&days=100", "Bearer read")).await;
+        let (_, body) = call(
+            &app,
+            get("/api/v1/stats?game_id=t-expire&days=100", "Bearer read"),
+        )
+        .await;
         body["data"]["daily_stats"].clone()
     };
     let before = stats().await;
@@ -191,12 +301,25 @@ async fn old_sessions_are_deleted_but_their_totals_stay() {
         assert_eq!(stats().await, before, "the history does not change");
     }
     let count = "SELECT (SELECT count(*) FROM analytics.sessions WHERE game_id = $1), (SELECT count(*) FROM analytics.players WHERE game_id = $1)";
-    let left: (i64, i64) = sqlx::query_as(count).bind(game).fetch_one(&mut db).await.unwrap();
-    assert_eq!(left, (1, 1), "b was not seen again, so nothing about b is left");
+    let left: (i64, i64) = sqlx::query_as(count)
+        .bind(game)
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(
+        left,
+        (1, 1),
+        "b was not seen again, so nothing about b is left"
+    );
 }
 
 fn admin(method: &str, path: &str) -> Request<Body> {
-    Request::builder().method(method).uri(path).header("authorization", "Bearer read").body(Body::empty()).unwrap()
+    Request::builder()
+        .method(method)
+        .uri(path)
+        .header("authorization", "Bearer read")
+        .body(Body::empty())
+        .unwrap()
 }
 
 fn one_event(game_id: &str) -> Value {
@@ -208,7 +331,10 @@ fn one_event(game_id: &str) -> Value {
 async fn a_game_key_writes_to_its_own_game_until_it_is_deleted() {
     // Without API_KEY only game keys work, and an empty key is not one.
     let (app, _) = app_with("read", |cfg| cfg.auth.api_key.clear()).await;
-    assert_eq!(call(&app, post(one_event("t-keys"), "")).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(&app, post(one_event("t-keys"), "")).await.0,
+        StatusCode::UNAUTHORIZED
+    );
 
     let mut keys = Vec::new();
     for _ in 0..2 {
@@ -217,22 +343,48 @@ async fn a_game_key_writes_to_its_own_game_until_it_is_deleted() {
         keys.push(body["data"]["key"].as_str().unwrap().to_owned());
     }
     for key in &keys {
-        assert_eq!(call(&app, post(one_event("t-keys"), key)).await.0, StatusCode::OK);
-        assert_eq!(call(&app, post(one_event("t-other"), key)).await.0, StatusCode::FORBIDDEN);
+        assert_eq!(
+            call(&app, post(one_event("t-keys"), key)).await.0,
+            StatusCode::OK
+        );
+        assert_eq!(
+            call(&app, post(one_event("t-other"), key)).await.0,
+            StatusCode::FORBIDDEN
+        );
         let read = get("/api/v1/games", &format!("Bearer {key}"));
         assert_eq!(call(&app, read).await.0, StatusCode::UNAUTHORIZED);
     }
     let (_, games) = call(&app, admin("GET", "/api/v1/games")).await;
-    let game = games["data"].as_array().unwrap().iter().find(|game| game["game_id"] == "t-keys").unwrap();
-    assert!(keys.iter().all(|key| game["keys"].as_array().unwrap().contains(&json!(key))));
+    let game = games["data"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|game| game["game_id"] == "t-keys")
+        .unwrap();
+    assert!(
+        keys.iter()
+            .all(|key| game["keys"].as_array().unwrap().contains(&json!(key)))
+    );
 
     let path = format!("/api/v1/games/t-keys/keys/{}", keys[0]);
     let wrong_game = format!("/api/v1/games/t-flow/keys/{}", keys[0]);
-    assert_eq!(call(&app, admin("DELETE", &wrong_game)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(
+        call(&app, admin("DELETE", &wrong_game)).await.0,
+        StatusCode::NOT_FOUND
+    );
     assert_eq!(call(&app, admin("DELETE", &path)).await.0, StatusCode::OK);
-    assert_eq!(call(&app, admin("DELETE", &path)).await.0, StatusCode::NOT_FOUND);
-    assert_eq!(call(&app, post(one_event("t-keys"), &keys[0])).await.0, StatusCode::UNAUTHORIZED);
-    assert_eq!(call(&app, post(one_event("t-keys"), &keys[1])).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&app, admin("DELETE", &path)).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(
+        call(&app, post(one_event("t-keys"), &keys[0])).await.0,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(
+        call(&app, post(one_event("t-keys"), &keys[1])).await.0,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -240,11 +392,19 @@ async fn a_game_key_writes_to_its_own_game_until_it_is_deleted() {
 async fn a_new_key_works_on_the_other_instances_too() {
     let (first, _) = app("read").await;
     let (second, _) = app("read").await;
-    assert_eq!(call(&second, post(one_event("t-two"), "game_unknown")).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(
+        call(&second, post(one_event("t-two"), "game_unknown"))
+            .await
+            .0,
+        StatusCode::UNAUTHORIZED
+    );
     let (_, body) = call(&first, admin("POST", "/api/v1/games/t-two/keys")).await;
     tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     let key = body["data"]["key"].as_str().unwrap();
-    assert_eq!(call(&second, post(one_event("t-two"), key)).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&second, post(one_event("t-two"), key)).await.0,
+        StatusCode::OK
+    );
 }
 
 #[tokio::test]
@@ -252,7 +412,10 @@ async fn a_new_key_works_on_the_other_instances_too() {
 async fn keys_need_the_admin_key_and_a_plain_game_id() {
     let (app, _) = app("read").await;
     for auth in ["", "Bearer write"] {
-        let req = Request::post("/api/v1/games/t-keys/keys").header("authorization", auth).body(Body::empty()).unwrap();
+        let req = Request::post("/api/v1/games/t-keys/keys")
+            .header("authorization", auth)
+            .body(Body::empty())
+            .unwrap();
         assert_eq!(call(&app, req).await.0, StatusCode::UNAUTHORIZED);
     }
     for id in ["has%20space", "a%2Fb", "%00", &"x".repeat(65)] {
@@ -266,7 +429,8 @@ async fn keys_need_the_admin_key_and_a_plain_game_id() {
 async fn too_much_data_gets_a_429_with_the_time_to_wait() {
     let from = |ip: &str, game: &str| {
         let mut req = post(one_event(game), "write");
-        req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
+        req.headers_mut()
+            .insert("x-forwarded-for", ip.parse().unwrap());
         req
     };
     let (app, _) = app_with("read", |cfg| {
@@ -276,20 +440,52 @@ async fn too_much_data_gets_a_429_with_the_time_to_wait() {
     })
     .await;
     for _ in 0..2 {
-        assert_eq!(call(&app, from("203.0.113.1", "t-limit-a")).await.0, StatusCode::OK);
+        assert_eq!(
+            call(&app, from("203.0.113.1", "t-limit-a")).await.0,
+            StatusCode::OK
+        );
     }
-    let res = app.clone().oneshot(from("203.0.113.1", "t-limit-b")).await.unwrap();
-    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS, "this address is over its limit");
-    assert!(res.headers()["retry-after"].to_str().unwrap().parse::<u64>().unwrap() >= 1);
+    let res = app
+        .clone()
+        .oneshot(from("203.0.113.1", "t-limit-b"))
+        .await
+        .unwrap();
+    assert_eq!(
+        res.status(),
+        StatusCode::TOO_MANY_REQUESTS,
+        "this address is over its limit"
+    );
+    assert!(
+        res.headers()["retry-after"]
+            .to_str()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            >= 1
+    );
 
-    assert_eq!(call(&app, from("203.0.113.2", "t-limit-a")).await.0, StatusCode::OK);
+    assert_eq!(
+        call(&app, from("203.0.113.2", "t-limit-a")).await.0,
+        StatusCode::OK
+    );
     let (status, _) = call(&app, from("203.0.113.3", "t-limit-a")).await;
-    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "this game is over its limit");
-    assert_eq!(call(&app, from("203.0.113.3", "t-limit-b")).await.0, StatusCode::OK);
+    assert_eq!(
+        status,
+        StatusCode::TOO_MANY_REQUESTS,
+        "this game is over its limit"
+    );
+    assert_eq!(
+        call(&app, from("203.0.113.3", "t-limit-b")).await.0,
+        StatusCode::OK
+    );
 
     let res = app.clone().oneshot(get("/metrics", "")).await.unwrap();
-    let text = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
-    assert!(text.contains(r#"method="POST",route="/api/v1/events",status="429"} 2"#), "{text}");
+    let text =
+        String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(
+        text.contains(r#"method="POST",route="/api/v1/events",status="429"} 2"#),
+        "{text}"
+    );
 }
 
 #[tokio::test]
@@ -315,7 +511,11 @@ async fn events_the_database_cannot_store_are_refused_as_a_client_error() {
         json!({"event_type": "a", "timestamp": "0000-01-01T00:00:00Z"}),
     ] {
         let body = json!({"game_id": "t-limits", "events": [event]});
-        assert_eq!(call(&app, post(body.clone(), "write")).await.0, StatusCode::BAD_REQUEST, "{body}");
+        assert_eq!(
+            call(&app, post(body.clone(), "write")).await.0,
+            StatusCode::BAD_REQUEST,
+            "{body}"
+        );
     }
 }
 
@@ -349,12 +549,21 @@ async fn a_month_with_rows_in_the_default_partition_still_gets_its_own() {
 
     let mut db = PgConnection::connect(&dsn()).await.unwrap();
     for _ in 0..2 {
-        sqlx::query("SELECT analytics.create_event_partition('2031-05-10')").execute(&mut db).await.unwrap();
+        sqlx::query("SELECT analytics.create_event_partition('2031-05-10')")
+            .execute(&mut db)
+            .await
+            .unwrap();
     }
     let moved: i64 = sqlx::query_scalar("SELECT count(*) FROM analytics.events_2031_05")
-        .fetch_one(&mut db).await.unwrap();
-    let left: i64 = sqlx::query_scalar("SELECT count(*) FROM analytics.events_default WHERE game_id = 't-months'")
-        .fetch_one(&mut db).await.unwrap();
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    let left: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM analytics.events_default WHERE game_id = 't-months'",
+    )
+    .fetch_one(&mut db)
+    .await
+    .unwrap();
     assert_eq!((moved, left), (1, 1));
 
     store.ensure_partitions().await.unwrap();

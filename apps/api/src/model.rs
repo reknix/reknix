@@ -23,7 +23,10 @@ where
     }
 }
 
-fn serialize_option_timestamp<S>(dt: &Option<OffsetDateTime>, serializer: S) -> Result<S::Ok, S::Error>
+fn serialize_option_timestamp<S>(
+    dt: &Option<OffsetDateTime>,
+    serializer: S,
+) -> Result<S::Ok, S::Error>
 where
     S: serde::Serializer,
 {
@@ -70,7 +73,12 @@ pub struct Event {
     pub os_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub country: Option<String>,
-    #[serde(default, deserialize_with = "deserialize_timestamp", serialize_with = "serialize_option_timestamp", skip_serializing_if = "Option::is_none")]
+    #[serde(
+        default,
+        deserialize_with = "deserialize_timestamp",
+        serialize_with = "serialize_option_timestamp",
+        skip_serializing_if = "Option::is_none"
+    )]
     pub timestamp: Option<OffsetDateTime>,
 }
 
@@ -130,7 +138,9 @@ fn no_nul(value: &Value) -> bool {
     match value {
         Value::String(text) => !text.contains('\0'),
         Value::Array(items) => items.iter().all(no_nul),
-        Value::Object(map) => map.iter().all(|(key, item)| !key.contains('\0') && no_nul(item)),
+        Value::Object(map) => map
+            .iter()
+            .all(|(key, item)| !key.contains('\0') && no_nul(item)),
         _ => true,
     }
 }
@@ -282,16 +292,31 @@ pub struct Response {
 impl Response {
     /// A successful response with JSON data.
     pub fn ok(data: impl Into<Value>) -> Self {
-        Self { success: true, message: String::new(), data: Some(data.into()), error: String::new() }
+        Self {
+            success: true,
+            message: String::new(),
+            data: Some(data.into()),
+            error: String::new(),
+        }
     }
 
     /// A bare success ("ok" message, no data).
     pub fn ok_only() -> Self {
-        Self { success: true, message: String::new(), data: None, error: String::new() }
+        Self {
+            success: true,
+            message: String::new(),
+            data: None,
+            error: String::new(),
+        }
     }
 
     /// An error response with a human-readable message.
     pub fn err(error: impl Into<String>) -> Self {
-        Self { success: false, message: String::new(), data: None, error: error.into() }
+        Self {
+            success: false,
+            message: String::new(),
+            data: None,
+            error: error.into(),
+        }
     }
 }

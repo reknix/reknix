@@ -1,8 +1,30 @@
 {
-  "name": "sw-analytics",
+  "name": "reknix",
   "private": true,
   "workspaces": [
     "apps/*",
     "packages/*"
-  ]
+  ],
+  "scripts": {
+    "format": "prettier --write apps/web packages",
+    "format:check": "prettier --check apps/web packages"
+  },
+  "devDependencies": {
+    "prettier": "^3.0.0",
+    "prettier-plugin-svelte": "^3.0.0"
+  },
+  "prettier": {
+    "printWidth": 120,
+    "plugins": [
+      "prettier-plugin-svelte"
+    ],
+    "overrides": [
+      {
+        "files": "*.svelte",
+        "options": {
+          "parser": "svelte"
+        }
+      }
+    ]
+  }
 }

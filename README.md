@@ -136,7 +136,7 @@ export ADMIN_KEY="$(openssl rand -hex 24)"   # opens the dashboard; keep it priv
 # 3. API server
 make dev-api                    # serves on :8080 (or cargo run --manifest-path apps/api/Cargo.toml)
 
-# 4. Web dashboard + api client (Bun/Turborepo monorepo)
+# 4. Web dashboard + api client (Bun workspace)
 bun install
 make dev-web                    # or: cd apps/web && bun dev
 ```
@@ -151,15 +151,18 @@ apps/api/           Rust server: ingest, stats, worker, OpenAPI contract
 apps/web/           SvelteKit dashboard
 packages/api-client Typed TypeScript client generated from the OpenAPI spec
 sdks/godot/         Godot add-on and its tests
-docs/               Architecture · decisions · monorepo plan
+docs/               Architecture and decisions
 ```
 
 ## Documentation
 
 - **Architecture** — `docs/ARCHITECTURE.md`
 - **Design decisions** — `docs/DECISIONS.md`
-- **Monorepo & tooling** — `docs/MONOPLAN.md`
 - **OpenAPI spec** — `packages/api-client/openapi.json`
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
 
 ## Status
 

@@ -3,7 +3,7 @@
 # The dashboard
 FROM oven/bun:1-alpine AS web
 WORKDIR /src
-COPY package.json bun.lock turbo.json ./
+COPY package.json bun.lock ./
 COPY apps/web apps/web
 COPY packages packages
 RUN bun install --frozen-lockfile && bun --cwd apps/web run build
@@ -16,8 +16,8 @@ COPY apps/api apps/api
 COPY --from=web /src/apps/web/build apps/web/build
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
     --mount=type=cache,target=/src/apps/api/target \
-    cargo build --release --locked --manifest-path apps/api/Cargo.toml --bin sw-analytics-rs \
-    && cp apps/api/target/release/sw-analytics-rs /reknix
+    cargo build --release --locked --manifest-path apps/api/Cargo.toml --bin reknix \
+    && cp apps/api/target/release/reknix /reknix
 
 # Alpine instead of an empty image: its wget runs the health check
 FROM alpine:3.24

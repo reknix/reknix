@@ -1,0 +1,5 @@
+# Generated
+apps/web/build
+apps/web/.svelte-kit
+packages/api-client/openapi.json
+packages/api-client/src/types.ts

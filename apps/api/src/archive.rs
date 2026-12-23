@@ -90,7 +90,10 @@ impl S3Archive {
                 .await
                 .inspect_err(|err| tracing::warn!(bucket = %cfg.bucket, %err, "bucket create failed; assuming it exists anyway"));
         }
-        Ok(Self { client, bucket: cfg.bucket.clone() })
+        Ok(Self {
+            client,
+            bucket: cfg.bucket.clone(),
+        })
     }
 }
 

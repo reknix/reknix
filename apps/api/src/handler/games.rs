@@ -51,7 +51,11 @@ pub async fn create_key(State(state): State<AppState>, Path(game_id): Path<Strin
         return INVALID_GAME_ID.into_response();
     }
     match state.store.create_key(&game_id).await {
-        Ok(key) => (StatusCode::CREATED, Json(Envelope::ok(json!({ "key": key })))).into_response(),
+        Ok(key) => (
+            StatusCode::CREATED,
+            Json(Envelope::ok(json!({ "key": key }))),
+        )
+            .into_response(),
         Err(err) => {
             tracing::error!(%err, %game_id, "failed to create a key");
             ApiError::internal().into_response()
@@ -75,7 +79,10 @@ pub async fn create_key(State(state): State<AppState>, Path(game_id): Path<Strin
     ),
     security(("admin_key" = []))
 )]
-pub async fn delete_key(State(state): State<AppState>, Path((game_id, key)): Path<(String, String)>) -> Response {
+pub async fn delete_key(
+    State(state): State<AppState>,
+    Path((game_id, key)): Path<(String, String)>,
+) -> Response {
     match state.store.delete_key(&game_id, &key).await {
         Ok(true) => (StatusCode::OK, Json(Envelope::ok(json!({})))).into_response(),
         Ok(false) => UNKNOWN_KEY.into_response(),

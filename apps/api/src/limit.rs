@@ -21,7 +21,11 @@ pub struct Limiter<K: Eq + Hash> {
 impl<K: Eq + Hash> Limiter<K> {
     /// `per_minute` = 0 turns the limit off.
     pub fn new(per_minute: u32) -> Self {
-        Self { per_minute: per_minute.into(), left: DashMap::new(), swept: Mutex::new(Instant::now()) }
+        Self {
+            per_minute: per_minute.into(),
+            left: DashMap::new(),
+            swept: Mutex::new(Instant::now()),
+        }
     }
 
     /// Takes `cost` from the allowance of `key`, or returns how many seconds to
@@ -46,10 +50,13 @@ impl<K: Eq + Hash> Limiter<K> {
 
     /// An allowance is full again after a minute, the same as one never used.
     fn sweep(&self, now: Instant) {
-        let Ok(mut swept) = self.swept.try_lock() else { return };
+        let Ok(mut swept) = self.swept.try_lock() else {
+            return;
+        };
         if now.saturating_duration_since(*swept) >= MINUTE {
             *swept = now;
-            self.left.retain(|_, (_, seen)| now.saturating_duration_since(*seen) < MINUTE);
+            self.left
+                .retain(|_, (_, seen)| now.saturating_duration_since(*seen) < MINUTE);
         }
     }
 }
@@ -75,7 +82,11 @@ mod tests {
         let start = Instant::now();
         assert_eq!(limiter.take("a", 60.0, start), Ok(()));
         assert_eq!(limiter.take("a", 10.0, start), Err(10));
-        assert_eq!(limiter.take("b", 10.0, start), Ok(()), "others are not affected");
+        assert_eq!(
+            limiter.take("b", 10.0, start),
+            Ok(()),
+            "others are not affected"
+        );
         let later = start + Duration::from_secs(10);
         assert_eq!(limiter.take("a", 10.0, later), Ok(()));
         assert_eq!(limiter.take("a", 1.0, later), Err(1));

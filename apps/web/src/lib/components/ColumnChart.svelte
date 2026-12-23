@@ -28,7 +28,10 @@
 
   const total = (column: Column) => column.values.reduce((sum, value) => sum + value, 0);
   const axis = $derived(
-    ticks(Math.max(...columns.map(total), 0), columns.every((column) => column.values.every(Number.isInteger))),
+    ticks(
+      Math.max(...columns.map(total), 0),
+      columns.every((column) => column.values.every(Number.isInteger)),
+    ),
   );
   const top = $derived(axis[axis.length - 1]);
   const labelEvery = $derived(Math.ceil(columns.length / 6));
@@ -50,7 +53,9 @@
   function press(event: KeyboardEvent) {
     const last = columns.length - 1;
     const now = active ?? last;
-    const next = { ArrowLeft: Math.max(now - 1, 0), ArrowRight: Math.min(now + 1, last), Home: 0, End: last }[event.key];
+    const next = { ArrowLeft: Math.max(now - 1, 0), ArrowRight: Math.min(now + 1, last), Home: 0, End: last }[
+      event.key
+    ];
     if (next === undefined) return;
     event.preventDefault();
     active = next;
@@ -239,7 +244,9 @@
     padding: 0.4rem 0.6rem;
     border-radius: 6px;
     background: var(--surface);
-    box-shadow: 0 0 0 1px var(--grid), 0 4px 12px rgb(0 0 0 / 0.15);
+    box-shadow:
+      0 0 0 1px var(--grid),
+      0 4px 12px rgb(0 0 0 / 0.15);
     pointer-events: none;
     transform: translateX(-50%);
   }

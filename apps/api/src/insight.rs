@@ -35,7 +35,9 @@ impl Summary {
         self.events += 1;
         let next = self.players.len() as u32;
         let player = *self.players.entry(player_id).or_insert(next);
-        let Value::Object(params) = params else { return };
+        let Value::Object(params) = params else {
+            return;
+        };
         for (name, value) in params {
             if !self.params.contains_key(name) {
                 if self.params.len() >= MAX_PARAMS {
@@ -60,7 +62,9 @@ impl Summary {
             values: top(param.texts),
             totals: top(param.parts),
         });
-        params.filter(|p| p.numbers.is_some() || !p.values.is_empty() || !p.totals.is_empty()).collect()
+        params
+            .filter(|p| p.numbers.is_some() || !p.values.is_empty() || !p.totals.is_empty())
+            .collect()
     }
 }
 
@@ -96,8 +100,15 @@ fn count(names: &mut HashMap<String, f64>, name: &str, by: f64) {
 }
 
 fn top(names: HashMap<String, f64>) -> Vec<NameCount> {
-    let mut names: Vec<_> = names.into_iter().map(|(name, count)| NameCount { name, count }).collect();
-    names.sort_by(|a, b| b.count.total_cmp(&a.count).then_with(|| a.name.cmp(&b.name)));
+    let mut names: Vec<_> = names
+        .into_iter()
+        .map(|(name, count)| NameCount { name, count })
+        .collect();
+    names.sort_by(|a, b| {
+        b.count
+            .total_cmp(&a.count)
+            .then_with(|| a.name.cmp(&b.name))
+    });
     names.truncate(TOP);
     names
 }
@@ -108,7 +119,10 @@ fn describe(mut numbers: Vec<(f64, u32)>) -> Option<NumberSummary> {
     let at = |share: f64| numbers[((numbers.len() - 1) as f64 * share).round() as usize].0;
     // A few extreme values must not squeeze everyone else into one bucket.
     let high = at(0.99);
-    let step = step((high - min) / MAX_BUCKETS, numbers.iter().all(|(n, _)| n.fract() == 0.0));
+    let step = step(
+        (high - min) / MAX_BUCKETS,
+        numbers.iter().all(|(n, _)| n.fract() == 0.0),
+    );
     let start = (min / step).floor() * step;
     let last = (((high - start) / step).floor()).max(0.0) as usize;
     let mut buckets: Vec<(i64, HashSet<u32>)> = vec![Default::default(); last + 1];
@@ -141,7 +155,11 @@ fn step(least: f64, whole: bool) -> f64 {
         return 1.0;
     }
     let power = 10f64.powf(least.log10().floor());
-    [1.0, 2.0, 5.0, 10.0].into_iter().map(|n| n * power).find(|step| *step >= least).unwrap_or(least)
+    [1.0, 2.0, 5.0, 10.0]
+        .into_iter()
+        .map(|n| n * power)
+        .find(|step| *step >= least)
+        .unwrap_or(least)
 }
 
 #[cfg(test)]
@@ -164,8 +182,14 @@ mod tests {
     #[test]
     fn each_kind_of_param_gets_its_own_summary() {
         let params = summarize([
-            ("a", json!({"level": 1, "won": true, "picks": {"blade": 2, "boots": 1}, "tags": ["x"]})),
-            ("a", json!({"level": 3, "won": false, "picks": {"blade": 1, "note": "text"}})),
+            (
+                "a",
+                json!({"level": 1, "won": true, "picks": {"blade": 2, "boots": 1}, "tags": ["x"]}),
+            ),
+            (
+                "a",
+                json!({"level": 3, "won": false, "picks": {"blade": 1, "note": "text"}}),
+            ),
             ("b", json!({"level": 3, "won": true, "nothing": null})),
             ("b", json!("not an object")),
         ]);
@@ -174,8 +198,15 @@ mod tests {
         assert_eq!(names(&of("won").values), [("true", 2.0), ("false", 1.0)]);
         assert_eq!(names(&of("picks").totals), [("blade", 3.0), ("boots", 1.0)]);
         let level = of("level").numbers.as_ref().unwrap();
-        assert_eq!((level.min, level.max, level.median, level.step), (1.0, 3.0, 3.0, 1.0));
-        let buckets: Vec<_> = level.buckets.iter().map(|b| (b.from, b.count, b.players)).collect();
+        assert_eq!(
+            (level.min, level.max, level.median, level.step),
+            (1.0, 3.0, 3.0, 1.0)
+        );
+        let buckets: Vec<_> = level
+            .buckets
+            .iter()
+            .map(|b| (b.from, b.count, b.players))
+            .collect();
         assert_eq!(buckets, [(1.0, 1, 1), (2.0, 0, 0), (3.0, 2, 2)]);
     }
 
@@ -185,7 +216,10 @@ mod tests {
         runs.push(("cheater", json!({"seconds": 1e300})));
         let params = summarize(runs);
         let seconds = params[0].numbers.as_ref().unwrap();
-        assert_eq!((seconds.step, seconds.buckets.len(), seconds.max), (20.0, 10, 1e300));
+        assert_eq!(
+            (seconds.step, seconds.buckets.len(), seconds.max),
+            (20.0, 10, 1e300)
+        );
         assert_eq!(seconds.buckets.iter().map(|b| b.count).sum::<i64>(), 201);
     }
 
@@ -203,7 +237,10 @@ mod tests {
 
     #[test]
     fn fake_events_cannot_make_it_large() {
-        let many: Value = (0..500).map(|i| (format!("p{i}"), json!(1))).collect::<serde_json::Map<_, _>>().into();
+        let many: Value = (0..500)
+            .map(|i| (format!("p{i}"), json!(1)))
+            .collect::<serde_json::Map<_, _>>()
+            .into();
         assert_eq!(summarize([("p", many)]).len(), MAX_PARAMS);
         let texts = (0..5000).map(|i| ("p", json!({"t": format!("{i}")})));
         assert_eq!(summarize(texts)[0].values.len(), TOP);

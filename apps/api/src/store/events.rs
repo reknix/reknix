@@ -91,7 +91,10 @@ impl AnalyticsStore {
     /// Stores the events of one game and updates their sessions, all or
     /// nothing, so a game can safely send a failed batch again.
     pub async fn insert_events(&self, game_id: &str, events: &[Event]) -> sqlx::Result<()> {
-        fn column<'a, T: 'a, U>(rows: impl Iterator<Item = &'a T>, field: impl Fn(&'a T) -> U) -> Vec<U> {
+        fn column<'a, T: 'a, U>(
+            rows: impl Iterator<Item = &'a T>,
+            field: impl Fn(&'a T) -> U,
+        ) -> Vec<U> {
             rows.map(field).collect()
         }
         let now = OffsetDateTime::now_utc();
@@ -109,11 +112,21 @@ impl AnalyticsStore {
             .bind(column(events.iter(), |e| e.session_id.as_str()))
             .bind(column(events.iter(), |e| e.player_id.as_str()))
             .bind(column(events.iter(), |e| e.event_type.as_str()))
-            .bind(column(events.iter(), |e| Json(e.params.as_ref().unwrap_or(&no_params))))
-            .bind(column(events.iter(), |e| e.platform.as_deref().unwrap_or("")))
-            .bind(column(events.iter(), |e| e.app_version.as_deref().unwrap_or("")))
-            .bind(column(events.iter(), |e| e.os_version.as_deref().unwrap_or("")))
-            .bind(column(events.iter(), |e| e.country.as_deref().unwrap_or("")))
+            .bind(column(events.iter(), |e| {
+                Json(e.params.as_ref().unwrap_or(&no_params))
+            }))
+            .bind(column(events.iter(), |e| {
+                e.platform.as_deref().unwrap_or("")
+            }))
+            .bind(column(events.iter(), |e| {
+                e.app_version.as_deref().unwrap_or("")
+            }))
+            .bind(column(events.iter(), |e| {
+                e.os_version.as_deref().unwrap_or("")
+            }))
+            .bind(column(events.iter(), |e| {
+                e.country.as_deref().unwrap_or("")
+            }))
             .bind(column(events.iter(), |e| e.timestamp.unwrap_or(now)))
             .execute(&self.pool)
             .await?;
@@ -122,21 +135,34 @@ impl AnalyticsStore {
 
     /// The most recent events of a game, newest first.
     pub async fn get_latest_events(&self, game_id: &str, limit: i64) -> sqlx::Result<Vec<Event>> {
-        let rows: Vec<EventRow> =
-            query_as(LATEST_EVENTS_SQL).bind(game_id).bind(limit).fetch_all(&self.pool).await?;
+        let rows: Vec<EventRow> = query_as(LATEST_EVENTS_SQL)
+            .bind(game_id)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.into_iter().map(Event::from).collect())
     }
 
     /// The oldest events before `before`, oldest first (for the archive).
-    pub async fn get_old_events(&self, before: OffsetDateTime, limit: i64) -> sqlx::Result<Vec<Event>> {
-        let rows: Vec<EventRow> =
-            query_as(OLD_EVENTS_SQL).bind(before).bind(limit).fetch_all(&self.pool).await?;
+    pub async fn get_old_events(
+        &self,
+        before: OffsetDateTime,
+        limit: i64,
+    ) -> sqlx::Result<Vec<Event>> {
+        let rows: Vec<EventRow> = query_as(OLD_EVENTS_SQL)
+            .bind(before)
+            .bind(limit)
+            .fetch_all(&self.pool)
+            .await?;
         Ok(rows.into_iter().map(Event::from).collect())
     }
 
     /// Deletes every event created strictly before `before`.
     pub async fn delete_events_before(&self, before: OffsetDateTime) -> sqlx::Result<u64> {
-        let deleted = query(DELETE_EVENTS_BEFORE_SQL).bind(before).execute(&self.pool).await?;
+        let deleted = query(DELETE_EVENTS_BEFORE_SQL)
+            .bind(before)
+            .execute(&self.pool)
+            .await?;
         Ok(deleted.rows_affected())
     }
 }

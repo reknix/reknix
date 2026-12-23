@@ -1,7 +1,7 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "SW Analytics API",
+    "title": "reknix API",
     "description": "High-throughput analytics event ingestion and stats API",
     "license": {
       "name": "AGPL-3.0",

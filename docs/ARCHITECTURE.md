@@ -1,4 +1,4 @@
-# SW Analytics RS — Architecture & Contract
+# reknix — Architecture & Contract
 
 ## Purpose
 
@@ -176,8 +176,7 @@ split by concern:
 
 | Schema    | Objects                                            | Migration      |
 | --------- | -------------------------------------------------- | -------------- |
-| `core`    | `schema_migrations`, `version_info`, extensions     | `0001_core`    |
-| `games`   | `game_registry`, `game_settings`                    | `0002_games`   |
+| `games`   | `game_registry`, `write_keys`, `game_settings` (for later) | `0002_games`, `0007_write_keys` |
 | `analytics` | `events` (partitioned), `sessions`, `players`     | `0003_analytics`, `0008_sessions` |
 | `reporting` | `days`: totals of days whose sessions are deleted  | `0008_sessions` |
 | (partition mgmt) | `create_event_partition()` helper + monthly partitions | `0005_partitions` |

@@ -1,7 +1,7 @@
 .PHONY: dev dev-api dev-web build build-web test lint gen-api fmt clean install
 
 dev: install
-	bun run dev
+	$(MAKE) -j2 dev-api dev-web
 
 dev-api:
 	cd apps/api && cargo watch -x run
@@ -21,12 +21,14 @@ test:
 	cd apps/web && bun test
 
 lint:
-	cargo clippy --manifest-path apps/api/Cargo.toml -- -D warnings
-	cd apps/web && bunx biome check .
+	cargo fmt --check --manifest-path apps/api/Cargo.toml
+	cargo clippy --locked --all-targets --manifest-path apps/api/Cargo.toml -- -D warnings
+	bun run format:check
+	cd apps/web && bun run check
 
 fmt:
 	cargo fmt --manifest-path apps/api/Cargo.toml
-	cd apps/web && bunx biome format --write .
+	bun run format
 
 gen-api:
 	cd apps/api && cargo run --bin gen-openapi > ../../packages/api-client/openapi.json

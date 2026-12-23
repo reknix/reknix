@@ -26,7 +26,11 @@ async fn answer<T: Serialize, E: Display>(query: impl Future<Output = Result<T, 
             tracing::error!(err = %format!("{err:#}"), "failed to read from the database");
             ApiError::internal().into_response()
         }
-        Err(_) => (StatusCode::GATEWAY_TIMEOUT, Json(Envelope::err("the query timed out"))).into_response(),
+        Err(_) => (
+            StatusCode::GATEWAY_TIMEOUT,
+            Json(Envelope::err("the query timed out")),
+        )
+            .into_response(),
     }
 }
 
@@ -51,7 +55,12 @@ pub async fn get_stats(State(state): State<AppState>, Query(params): Params) -> 
     let Some(game_id) = params.get("game_id").filter(|id| !id.is_empty()) else {
         return MISSING_STATS_GAME_ID.into_response();
     };
-    answer(state.store.get_stats(game_id, parse_days(params.get("days").map(String::as_str)))).await
+    answer(
+        state
+            .store
+            .get_stats(game_id, parse_days(params.get("days").map(String::as_str))),
+    )
+    .await
 }
 
 /// Most recent events for one game.
@@ -143,7 +152,6 @@ fn parse_limit(raw: Option<&str>) -> i64 {
         .filter(|limit| (1..=500).contains(limit))
         .unwrap_or(50)
 }
-
 
 #[cfg(test)]
 mod tests {
