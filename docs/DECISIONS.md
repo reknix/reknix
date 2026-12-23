@@ -53,21 +53,22 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
 
 ---
 
-## D-003: Edge-first rate limiting (Cloudflare) + thin origin backstop
+## D-003: Rate limits in memory at the server
 
-- **Context:** Public ingest endpoint; a client always sits behind Cloudflare.
+- **Context:** the ingest endpoint is public, and a game key can be taken out of any
+  game.
 - **Considered:**
-  1. **PG-backed distributed limiter at origin** — aggregates across
-     instances, but adds a per-request DB round-trip and complexity.
-  2. **Edge (Cloudflare) only** — distributed, zero origin cost, but no
-     origin defense if traffic bypasses the edge.
-  3. **Edge + thin in-memory origin limiter** — edge does the real work; a
-     cheap per-instance backstop protects the origin.
-- **Chosen:** Edge-first (primary) + **thin per-instance in-memory tower
-  limiter** as defense-in-depth. No DB coupling; limiter is a pure
-  `tower::Layer`, so it is modular and scales (per-instance is acceptable
-  because the edge already enforces the global budget).
-- **Status:** planned; implemented as a modular `tower::Layer`.
+  1. **Limits in PostgreSQL** - shared by all instances, but one more trip to the
+     database for each request.
+  2. **Only at the edge (Cloudflare)** - costs the server nothing, but not every
+     self-hosted server has one.
+  3. **In memory, for each instance** - no trips and no setup. Several instances allow
+     more in total, and a restart forgets the counts.
+- **Chosen: in memory.** An edge in front can add its own limits.
+- **What counts:** kilobytes for each address and game, because the disk is what an
+  attacker can fill. An event costs at least 0.5 KB, and a game has a daily limit too:
+  the limit per minute alone would allow about 28 GB a day.
+- **Files:** `apps/api/src/limit.rs`, `apps/api/src/handler/ingest.rs`.
 
 ---
 
@@ -78,7 +79,8 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
 - **Findings:**
   - Request path is stateless: handlers hold only PG-backed `Arc<AnalyticsStore>`
     + config. No session/shard state.
-  - Writes are idempotent (`INSERT ... ON CONFLICT DO UPDATE`).
+  - Writes are **not** idempotent: a batch that is sent again counts again. A batch is
+    stored whole or not at all, so only a lost answer can cause this.
   - All instances share one PG18 + PgBouncer.
   - **The retention worker is per-instance and would duplicate archival/delete
     across replicas.**
@@ -87,9 +89,9 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
   rest idle as followers. Uses the dedicated `MIGRATION_DATABASE_URL` (direct
   PG, bypasses PgBouncer transaction-mode, which cannot hold session locks).
   `pg_try_advisory_lock` is non-blocking so followers start instantly.
-- **Files:** `apps/api/src/worker.rs` (`LEADER_LOCK_KEY`, `acquire_leadership`),
+- **Files:** `apps/api/src/worker.rs` (`LEADER_LOCK_KEY`, `Leader`),
   `apps/api/src/config.rs` (`DatabaseConfig::migration_dsn`).
-- **Note:** per-instance Prometheus counters (D-000 base) are expected; scrape
+- **Note:** per-instance Prometheus counters are expected; scrape
   targets aggregate by job.
 
 ---
@@ -120,11 +122,15 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
 
 ---
 
-## Performance (planned)
+## D-006: The archive deletes by id, and months are dropped whole
 
-See `docs/PERFORMANCE.md` for benchmark results, to be filled once the release
-binary is confirmed:
-
-- default-malloc vs mimalloc on the final binary (the one allocator bet worth
-  measuring on *this* workload).
-- Optional: Go implementation comparison (currently undecided).
+- **Context:** the worker deleted "everything older than the last archived event".
+  Events with the same time, or that arrived during the upload, could be deleted
+  without being archived. 10,000 events with one time stopped the cleanup for good.
+- **Chosen:** delete exactly the ids that were uploaded, and put the first and last id
+  in the file name. A crash between upload and delete can archive an event twice, never
+  zero times; the lines have the id to find these.
+- **Dropping partitions:** dropping a month costs almost nothing, deleting its rows
+  writes each of them again. It needs a short lock on the table, so it gives up after
+  2 seconds and tries again an hour later.
+- **Files:** `apps/api/src/worker.rs`, `apps/api/src/store/events.rs`.

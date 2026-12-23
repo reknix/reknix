@@ -16,6 +16,7 @@ use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Connection, Postgres, Transaction, query};
 
 use crate::config::DatabaseConfig;
+pub use events::OldEvents;
 use games::WriteKeys;
 
 const ENSURE_PARTITIONS_SQL: &str = "SELECT analytics.create_event_partition(((now() AT TIME ZONE 'UTC')::date + make_interval(months => i))::date) FROM generate_series(0, 3) AS i";

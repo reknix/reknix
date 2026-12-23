@@ -3,7 +3,7 @@
 ## Purpose
 
 High-throughput analytics event ingestion and a stats API for game clients,
-implemented in Rust as a 1:1 reimplementation of the Go `sw-analytics` server
+implemented in Rust as a reimplementation of the Go `sw-analytics` server
 contract. Clients (Godot, Unity, Unreal, web) speak the same wire format and
 receive the same JSON envelope as against the Go server.
 
@@ -34,38 +34,47 @@ only inside `main` and passed down.
 
 ## API contract
 
-Replicates the Go API exactly.
+Replicates the Go API; see the divergences below.
 
-| Method | Path                                 | Contract                                                                                                             | Success                     | Errors          |
-| ------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------- | --------------- |
-| GET    | `/health`                            | Liveness probe; `data.status` reflects DB connectivity.                                                              | 200 `{success,data:{status}}` | 503             |
-| GET    | `/metrics`                           | Prometheus text exposition format.                                                                                   | 200                         | —               |
-| GET    | `/`, `/events`, `/keys`              | The dashboard.                                                                                                       | 200                         | 404             |
-| POST   | `/api/v1/events`                     | `X-Game-Key` auth; max 100 events per batch; body limit; roll-down + insert → `{success:true,message:"ok",data:{accepted:N}}`. | 200                  | 400/401/413/500 |
-| GET    | `/api/v1/games`                      | List registered games.                                                                                               | 200                         | —               |
-| GET    | `/api/v1/stats?game_id=&days=`       | Active, new and returning players; `days` defaults to 30 (1..365).                                                        | 200                         | 400             |
-| GET    | `/api/v1/games/{game_id}/events?limit=` | Recent events for a game; `limit` defaults to 50, valid range 1..500.                                              | 200                         | 400             |
+| Method | Path | Contract | Success | Errors |
+| ------ | ---- | -------- | ------- | ------ |
+| GET    | `/health` | Whether the server reaches the database. Answers within 2 seconds. | 200 `{success,data:{status}}` | 503 |
+| GET    | `/metrics` | Prometheus text format. | 200 | 401 |
+| GET    | `/`, `/events`, `/keys` | The dashboard. | 200 | 404 |
+| POST   | `/api/v1/events` | `X-Game-Key`; at most 100 events. Stores all of them or none; `data.accepted` is their number. | 200 | 400, 401, 403, 413, 429, 500, 504 |
+| GET    | `/api/v1/games` | Registered games with their write keys. | 200 | 401 |
+| GET    | `/api/v1/stats?game_id=&days=` | Active, new and returning players. | 200 | 400, 401, 504 |
+| GET    | `/api/v1/games/{game_id}/events?limit=` | The newest events; `limit` is 1 to 500, default 50. | 200 | 401, 504 |
+| GET    | `/api/v1/games/{game_id}/event-types?days=` | Event types with their counts, most common first. | 200 | 401, 504 |
+| GET    | `/api/v1/games/{game_id}/event-types/{event_type}?days=` | One event type: count per day, and what its params contain. | 200 | 401, 504 |
+| POST   | `/api/v1/games/{game_id}/keys` | New write key; adds the game when it is new. | 201 | 400, 401 |
+| DELETE | `/api/v1/games/{game_id}/keys/{key}` | Deletes a write key. | 200 | 401, 404 |
 
-| GET    | `/api/v1/games/{game_id}/event-types?days=` | Event types with their counts, most common first.                                                            | 200                         | 401             |
-| GET    | `/api/v1/games/{game_id}/event-types/{event_type}?days=` | One event type: count per day, and what its params contain.                                     | 200                         | 401             |
-| POST   | `/api/v1/games/{game_id}/keys`       | New write key; adds the game when it is new.                                                                         | 201                         | 400/401         |
-| DELETE | `/api/v1/games/{game_id}/keys/{key}` | Deletes a write key.                                                                                                 | 200                         | 401/404         |
+`days` is 1 to 365, default 30. A value outside its range counts as the default.
 
-Everything except `/events`, `/health` and `/metrics` needs
-`Authorization: Bearer <ADMIN_KEY>` and answer 401 without it. The dashboard asks
-for this key and keeps it for the browser tab only.
+The dashboard's files, `/health` and `POST /api/v1/events` are open. Everything else
+needs `Authorization: Bearer <ADMIN_KEY>` and answers 401 without it. The dashboard
+asks for this key and keeps it for the browser tab only.
 
 Each game has its own write keys (`games.write_keys`). The server keeps them in
 memory and reads them again every 30 seconds, so a key deleted through one
 instance stops working on the others within that time. The limits are also kept
 in memory, so each instance counts on its own.
 
+Limits on event data, all answered with 429 and `Retry-After`: per address and per
+game each minute, and per game each day. An event counts as at least 0.5 KB, because
+a short one takes room in the database too. `API_KEY` can add at most 20 new games per
+hour.
+
 An event with an empty type, a too long field, params over 8 KB, an impossible
-date or a NUL character gets a 400 for the whole batch.
+date or a NUL character gets a 400 for the whole batch. A time more than one day
+ahead is replaced by the server's time: such an event would never expire.
 
 ## Game SDKs
 
-`sdks/godot` holds the Godot add-on (MIT) with its tests. The server stays AGPL.
+`sdks/core` is a Rust client without I/O, `sdks/c` the same client as a C library, and
+`sdks/godot` a separate add-on in GDScript. They are MIT; the server stays AGPL.
+
 ## Data model & hot path
 
 - One SQL statement stores a batch: its events, its `sessions` (first and last
@@ -73,22 +82,29 @@ date or a NUL character gets a 400 for the whole batch.
   a new day. That is one trip to the database, and a failed batch stores nothing.
 - `games` rows are ensured lazily via an in-memory cache: unknown IDs are
   inserted on first sight instead of rejected.
-- Events more than 90 days old or one day in the future are stored but make no
-  session: that device has a wrong clock. Events without a player and a session
+- Events more than 90 days old are stored but make no session: that device has a
+  wrong clock. Events without a player and a session
   id make none either.
 - The batch-level fields in `EventBatch` are rolled down onto every event in
   the handler before insert.
 
+- The dashboard reads through its own 8 connections, so a slow page cannot stop
+  games from sending. PostgreSQL ends such a query after 12 seconds.
+
 ## Retention worker
 
-- Runs on an interval (default **1h**), processing events in batches of
-  **10k**.
-- Archives to S3-compatible object storage (Cloudflare R2, MinIO, AWS S3)
-  under `archive/YYYY/MM/DD/<unix>-events.jsonl` (newline-delimited JSON).
-  Compiled only behind the default `s3` feature (`aws-sdk-s3`, rustls).
-- Prunes expired events, then deletes rows **before `min(cutoff,
-  lastArchived)`** so nothing is dropped before it is safely archived.
-
+- Runs every hour, for everything older than `EVENT_RETENTION_DAYS`. One instance
+  does the work (advisory lock). The first run is one hour after the start.
+- With `STORAGE_ENDPOINT`, events first go to S3-compatible storage (Cloudflare R2,
+  MinIO, AWS S3), up to 10,000 events or 16 MB in one file:
+  `archive/YYYY/MM/DD/<time>-<first id>-<last id>-events.jsonl`, one JSON object per
+  line.
+- Exactly the archived events are deleted, after the upload. When the delete fails,
+  the next run archives them again: use `id` to find lines that are there twice.
+- Months that are over are dropped as whole partitions, with an archive only once they
+  are empty.
+- Without `STORAGE_ENDPOINT` old events are deleted for good. The log says at start
+  which of the two happens.
 - Then deletes the sessions of expired days and the players who were not seen
   since, and keeps the totals of each day in `reporting.days`. A player who
   comes back after that counts as new.
@@ -116,43 +132,46 @@ read, such as `EVENT_RETENTION_DAYS=365d`.
 | ---------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
 | `PORT`                 | `8080`                                                             | HTTP listen port                         |
 | `MAX_BODY_BYTES`       | `1048576` (1 MiB)                                                  | Event-posting body limit                 |
-| `READ_TIMEOUT`         | `5s`                                                               | Read timeout (accepted, not enforced)    |
-| `WRITE_TIMEOUT`        | `15s`                                                              | Write timeout (accepted, not enforced)   |
-| `IDLE_TIMEOUT`         | `60s`                                                              | Idle timeout (accepted, not enforced)    |
 | `DATABASE_URL`         | `postgres://analytics:analytics@localhost:5432/analytics?sslmode=disable` | PostgreSQL DSN (routed through PgBouncer) |
-| `MIGRATION_DATABASE_URL` | *(falls back to `DATABASE_URL`)* | Direct PG DSN for migrations (bypasses PgBouncer) |
-| `DB_MAX_OPEN_CONNS`    | `25`                                                               | Max open connections                     |
-| `DB_MAX_IDLE_CONNS`    | `10`                                                               | Max idle connections                     |
+| `MIGRATION_DATABASE_URL` | *(falls back to `DATABASE_URL`)* | Direct DSN for migrations and the maintenance lock (bypasses PgBouncer) |
+| `DB_MAX_OPEN_CONNS`    | `25`                                                               | Most connections for events. The dashboard has 8 more |
+| `DB_MAX_IDLE_CONNS`    | `10`                                                               | Connections kept open                    |
 | `DB_CONN_MAX_LIFETIME` | `30m`                                                              | Connection max lifetime                  |
 | `EVENT_RETENTION_DAYS` | `90`                                                               | Days to keep events and sessions. Older ones are deleted. 0 keeps them forever |
-| `STORAGE_ENDPOINT`     | `""` (empty disables archival)                                     | S3-compatible endpoint URL               |
+| `STORAGE_ENDPOINT`     | `""` (empty disables archival)                                     | S3-compatible endpoint, with `https://` or `http://` |
 | `STORAGE_BUCKET`       | `analytics`                                                        | Object-storage bucket                    |
 | `STORAGE_ACCESS_KEY`   | `""`                                                               | Credential access key                    |
 | `STORAGE_SECRET_KEY`   | `""`                                                               | Credential secret key                    |
 | `STORAGE_REGION`       | `auto`                                                             | Endpoint region (see divergences)        |
-| `STORAGE_USE_SSL`      | `true`                                                             | Use `https` URLs                         |
 | `API_KEY`              | `""` (only game keys can write)                                     | Optional key that can write to every game. Prefer a key per game |
 | `ADMIN_KEY`            | `""` (empty closes all reads)                                      | Key for the dashboard, the read endpoints and the game keys. Must differ from `API_KEY` |
 | `LIMIT_IP_KB_PER_MINUTE`   | `2000`                                                         | Event data accepted from one address (an IPv6 /64 counts as one). 0 is no limit |
 | `LIMIT_GAME_KB_PER_MINUTE` | `20000`                                                        | Event data accepted for one game. 0 is no limit |
+| `LIMIT_GAME_MB_PER_DAY`    | `5000`                                                         | Event data accepted for one game per day. 0 is no limit |
 | `TRUST_PROXY`          | `false`                                                            | Take the address from the last `X-Forwarded-For` entry. Only set it behind a proxy |
+| `CLIENT_IP_HEADER`     | `""`                                                               | Take the address from this header, such as `CF-Connecting-IP`. Only when every request comes through the proxy that sets it |
 | `LOG_LEVEL`            | `info`                                                             | Tracing filter level                     |
 
 ## Operations
 
 - **Graceful shutdown**: in-flight requests drain before the process exits.
-- **Request-ID propagation**: each request gets an ID carried on logs/spans.
+- **Request IDs**: each API request has an `x-request-id`, sent by the client or made
+  here. It is in the log lines of the request and in the answer.
 - **gzip**: response compression where the client accepts it.
 - **Timeouts**: 30s API timeout; 12s for the queries of the dashboard.
-- **Panic recovery**: any handler panic is caught and returns a 500 envelope.
+- **Panic recovery**: any handler panic is caught and returns the usual 500 answer.
 - **Prometheus**: `/metrics` exposes counters; HTTP requests are labeled by
-  method, matched route template and status.
+  method, matched route template and status. Invented methods share the label `other`.
+- **Behind two proxies**, such as Cloudflare and Caddy, the last `X-Forwarded-For`
+  entry is the first proxy, so all players would share one limit. Set
+  `CLIENT_IP_HEADER`. Docker without IPv6 networking has the same effect for players
+  who come over IPv6: they all appear as the Docker gateway.
 - **Offline build**: `cargo build --release` needs no `DATABASE_URL` (no
   `query!` macros). Future CI SQL checks can use `cargo sqlx prepare` to emit
   offline `.sqlx` metadata.
 - **Tests**: unit tests inline per module (`#[cfg(test)]` in `src/*.rs`);
-  integration tests in `tests/` cover pure contract pieces (serialization,
-  parsing, metrics) with no DB.
+  `tests/api_smoke.rs` covers serialization, parsing and metrics;
+  `tests/database.rs` runs the server against a real PostgreSQL in CI.
 
 ## Divergences from Go
 
@@ -166,8 +185,7 @@ Each deliberate difference from the Go implementation:
 - **Oversize bodies → HTTP 413** (was 400 in Go).
 - **No immediate prune on boot**: same as Go — the retention worker waits one
   full interval before the first prune.
-- **Read/write/idle HTTP timeouts** are accepted by config but not enforced by
-  axum; kept purely for parity with the Go config surface.
+- **An unreadable setting stops the start** instead of becoming the default.
 
 ## Database
 
@@ -181,7 +199,7 @@ split by concern:
 | `games`   | `game_registry`, `write_keys`, `game_settings` (for later) | `0002_games`, `0007_write_keys` |
 | `analytics` | `events` (partitioned), `sessions`, `players`     | `0003_analytics`, `0008_sessions` |
 | `reporting` | `days`: totals of days whose sessions are deleted  | `0008_sessions` |
-| (partition mgmt) | `create_event_partition()` helper + monthly partitions | `0005_partitions` |
+| (partition mgmt) | `create_event_partition()` helper + monthly partitions | `0005_partitions`, `0006_partition_backfill` |
 
 ### Partitioning (`analytics.events`)
 
@@ -201,6 +219,11 @@ and the next three at startup and then every hour. No external schedule is neede
 > **Note:** the DEFAULT partition holds any row whose month has no partition yet.
 > PostgreSQL refuses to create that month while such rows exist, so
 > `create_event_partition()` moves them first (`0006_partition_backfill.sql`).
+
+Use a database for reknix alone. The first migrations create the extensions
+`uuid-ossp`, `pg_stat_statements` and `pg_trgm`, which needs a superuser unless they
+exist already, and use and later drop tables in a schema named `core`.
+
 ### PgBouncer
 
 PgBouncer works in transaction pooling mode from version 1.21 with
@@ -214,4 +237,4 @@ unspecified, migrations run over the same DSN as the application pool.
 | DSN variable            | Points to  | Used for                                       |
 | ----------------------- | ---------- | ---------------------------------------------- |
 | `DATABASE_URL`          | PgBouncer  | All runtime queries (reads and ingest)       |
-| `MIGRATION_DATABASE_URL`| Direct PG  | `sqlx::migrate!` DDL only (falls back to `DATABASE_URL`) |
+| `MIGRATION_DATABASE_URL`| Direct PG  | Migrations and the maintenance lock (falls back to `DATABASE_URL`) |

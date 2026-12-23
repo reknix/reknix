@@ -3,19 +3,19 @@
 //! client is the official AWS SDK compiled with rustls.
 //!
 //! Compiled only with the default `s3` feature; a [`NullArchive`] is used when
-//! `STORAGE_ENDPOINT` is empty or when the feature is disabled.
+//! `STORAGE_ENDPOINT` is empty.
 
 use std::future::Future;
 use std::pin::Pin;
 
-use crate::model::Event;
-
 /// Archival destination for the retention worker.
 pub trait Archive: Send + Sync {
+    /// Stores `jsonl` under `key`. The events in it are deleted after this
+    /// succeeds.
     fn archive<'a>(
         &'a self,
         key: &'a str,
-        events: &'a [Event],
+        jsonl: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>>;
 
     /// Whether this archive is the no-op [`NullArchive`]. The retention worker
@@ -33,7 +33,7 @@ impl Archive for NullArchive {
     fn archive<'a>(
         &'a self,
         _key: &'a str,
-        _events: &'a [Event],
+        _jsonl: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
         Box::pin(async { Ok(()) })
     }
@@ -102,35 +102,19 @@ impl Archive for S3Archive {
     fn archive<'a>(
         &'a self,
         key: &'a str,
-        events: &'a [Event],
+        jsonl: Vec<u8>,
     ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
         Box::pin(async move {
-            if events.is_empty() {
-                return Ok(());
-            }
-            let body = build_jsonl(events);
-            tracing::info!(bucket = %self.bucket, key, count = events.len(), "archiving events");
+            tracing::info!(bucket = %self.bucket, key, bytes = jsonl.len(), "archiving events");
             self.client
                 .put_object()
                 .bucket(&self.bucket)
                 .key(key)
-                .body(aws_sdk_s3::primitives::ByteStream::from(body))
+                .body(aws_sdk_s3::primitives::ByteStream::from(jsonl))
                 .content_type("application/x-ndjson")
                 .send()
                 .await?;
             Ok(())
         })
     }
-}
-
-/// Encodes events as one JSON object per line (JSONL).
-pub fn build_jsonl(events: &[Event]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(events.len() * 96);
-    for ev in events {
-        if let Ok(encoded) = serde_json::to_vec(ev) {
-            buf.extend_from_slice(&encoded);
-            buf.push(b'\n');
-        }
-    }
-    buf
 }

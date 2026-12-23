@@ -5,6 +5,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use anyhow::Context;
 use sqlx::postgres::PgConnection;
 use sqlx::{Connection, query_scalar};
 use time::OffsetDateTime;
@@ -15,9 +16,9 @@ use crate::archive::Archive;
 use crate::config::DatabaseConfig;
 use crate::store::AnalyticsStore;
 
-/// Matches the Go `workerBatchSize`: at most this many events are fetched and
-/// archived per prune cycle.
-const WORKER_BATCH_SIZE: i64 = 10_000;
+/// One file of the archive: at most this many events, and about this many bytes
+/// of params, because it is held in memory.
+const BATCH: (i64, i64) = (10_000, 16 * 1024 * 1024);
 /// Interval used when `Worker.interval` is zero (Go: `1h`).
 const DEFAULT_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Go: `cutoff.Format("2006/01/02")` => `YYYY/MM/DD` in UTC.
@@ -88,6 +89,7 @@ pub struct Worker {
     archive: Arc<dyn Archive>,
     retention: Duration,
     interval: Duration,
+    batch: (i64, i64),
     leader: Leader,
 }
 
@@ -104,8 +106,15 @@ impl Worker {
             archive,
             retention,
             interval,
+            batch: BATCH,
             leader: Leader::new(db.migration_dsn()),
         }
+    }
+
+    /// Smaller files, for the tests.
+    pub fn with_batch(mut self, rows: i64, bytes: i64) -> Self {
+        self.batch = (rows, bytes);
+        self
     }
 
     /// Spawns the maintenance loop and returns its join handle. Partitions are
@@ -147,16 +156,17 @@ impl Worker {
         })
     }
 
-    /// One retention pass. Works in batches until nothing old is left, so a
-    /// busy server does not fall behind.
-    async fn prune(&self) {
+    /// One retention pass: archives and deletes everything old.
+    pub async fn prune(&self) {
         if self.retention.is_zero() {
             return;
         }
         let cutoff = OffsetDateTime::now_utc()
             - time::Duration::try_from(self.retention)
                 .expect("retention always fits in time::Duration");
-        while self.prune_batch(cutoff).await {}
+        if let Err(err) = self.prune_events(cutoff).await {
+            tracing::error!(err = %format!("{err:#}"), "failed deleting old events; trying again later");
+        }
         match self.store.expire_sessions(cutoff.date()).await {
             Ok(0) => {}
             Ok(days) => tracing::info!(
@@ -167,69 +177,48 @@ impl Worker {
         }
     }
 
-    /// Archives up to the batch limit of events older than the cutoff, then
-    /// deletes everything older than the earliest of the cutoff and the last
-    /// archived event. Returns whether another batch is waiting.
-    async fn prune_batch(&self, cutoff: OffsetDateTime) -> bool {
-        let mut last_archived = None;
-        let mut full_batch = false;
-
-        if !self.archive.is_null() {
-            let events = match self.store.get_old_events(cutoff, WORKER_BATCH_SIZE).await {
-                Ok(events) => events,
-                Err(err) => {
-                    tracing::error!(%err, "failed querying old events for archival");
-                    return false;
-                }
-            };
-            full_batch = events.len() as i64 == WORKER_BATCH_SIZE;
-            if let Some(last) = events.last() {
-                let last_ts = last.timestamp.unwrap_or(cutoff);
-                let key = archive_key(cutoff, last_ts);
-                if let Err(err) = self.archive.archive(&key, &events).await {
-                    tracing::error!(key, %err, "failed archiving old events");
-                    return false;
-                }
-                // Only a full batch can leave unarchived events behind.
-                last_archived = full_batch.then_some(last_ts);
+    async fn prune_events(&self, cutoff: OffsetDateTime) -> anyhow::Result<()> {
+        let keep = !self.archive.is_null();
+        let mut removed = 0;
+        if keep {
+            loop {
+                let (rows, bytes) = self.batch;
+                let mut old = self.store.get_old_events(cutoff, rows, bytes).await?;
+                let Some((first, time, last)) = old.span() else {
+                    break;
+                };
+                let key = archive_key(cutoff, time, first, last);
+                let jsonl = std::mem::take(&mut old.jsonl);
+                self.archive
+                    .archive(&key, jsonl)
+                    .await
+                    .with_context(|| format!("archive {key}"))?;
+                removed += self.store.delete_events(&old).await?;
             }
         }
-
-        let delete_before = delete_before(cutoff, last_archived);
-        match self.store.delete_events_before(delete_before).await {
-            Ok(removed) => {
-                if removed > 0 {
-                    tracing::info!(removed, older_than = %delete_before, "deleted old events");
-                }
-                full_batch && removed > 0
-            }
-            Err(err) => {
-                tracing::error!(%err, "failed deleting old events");
-                false
-            }
+        // With an archive, a month that got a late event stays for the next run.
+        let months = self.store.drop_months_before(cutoff, keep).await?;
+        if !keep {
+            removed = self.store.delete_events_before(cutoff).await?;
         }
+        if removed > 0 || months > 0 {
+            tracing::info!(removed, months, older_than = %cutoff, "deleted old events");
+        }
+        Ok(())
     }
 }
-/// The key given to the archive, matching Go's
-/// `fmt.Sprintf("archive/%s/%d-events.jsonl", cutoff.Format("2006/01/02"),
-/// last.Timestamp.Unix())`.
-fn archive_key(cutoff: OffsetDateTime, last_ts: OffsetDateTime) -> String {
+
+/// The name of one file in the archive. After a failed delete, the next run
+/// archives the same events again. The same first and last event then give the
+/// same name, and the new file holds everything the old one did.
+fn archive_key(cutoff: OffsetDateTime, last_time: OffsetDateTime, first: i64, last: i64) -> String {
     format!(
-        "archive/{}/{}-events.jsonl",
+        "archive/{}/{}-{first}-{last}-events.jsonl",
         cutoff
             .format(CUTOFF_DATE_FMT)
             .expect("cutoff always formats as YYYY/MM/DD"),
-        last_ts.unix_timestamp()
+        last_time.unix_timestamp()
     )
-}
-
-/// The delete watermark: the later (newer) of the cutoff and the timestamp of
-/// the last archived event. When nothing was archived the full cutoff is used.
-fn delete_before(cutoff: OffsetDateTime, last_archived: Option<OffsetDateTime>) -> OffsetDateTime {
-    match last_archived {
-        Some(last) if last < cutoff => last,
-        _ => cutoff,
-    }
 }
 
 #[cfg(test)]
@@ -239,28 +228,13 @@ mod tests {
     use time::macros::datetime;
 
     #[test]
-    fn archive_key_matches_go_format() {
+    fn archive_key_names_the_day_and_the_events() {
         let cutoff = datetime!(2026-07-15 00:00:00 UTC);
         let last = OffsetDateTime::from_unix_timestamp(1_752_604_800).unwrap();
         assert_eq!(
-            archive_key(cutoff, last),
-            "archive/2026/07/15/1752604800-events.jsonl"
+            archive_key(cutoff, last, 7, 42),
+            "archive/2026/07/15/1752604800-7-42-events.jsonl"
         );
-    }
-
-    #[test]
-    fn delete_before_uses_cutoff_when_nothing_archived() {
-        let cutoff = datetime!(2026-07-15 00:00:00 UTC);
-        assert_eq!(delete_before(cutoff, None), cutoff);
-    }
-
-    #[test]
-    fn delete_before_uses_last_archived_when_older_than_cutoff() {
-        let cutoff = datetime!(2026-07-15 00:00:00 UTC);
-        let older = datetime!(2026-07-10 00:00:00 UTC);
-        let newer = datetime!(2026-07-20 00:00:00 UTC);
-        assert_eq!(delete_before(cutoff, Some(older)), older);
-        assert_eq!(delete_before(cutoff, Some(newer)), cutoff);
     }
 
     #[test]

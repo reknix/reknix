@@ -2,16 +2,19 @@
 //! `cargo test` skips them; CI runs them with `-- --include-ignored`.
 //! Use a throwaway database: the tests write to it.
 
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use reknix::archive::{Archive, NullArchive};
 use reknix::config::Config;
 use reknix::handler::{AppState, Limits, router};
 use reknix::metrics::Metrics;
 use reknix::store::AnalyticsStore;
-use reknix::worker::Leader;
+use reknix::worker::{Leader, Worker};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use time::format_description::well_known::Rfc3339;
@@ -628,4 +631,178 @@ async fn a_month_with_rows_in_the_default_partition_still_gets_its_own() {
     assert_eq!((moved, left), (1, 1));
 
     store.ensure_partitions().await.unwrap();
+}
+
+/// Keeps the files in memory. It can fail, and a late event can arrive while
+/// the first file is on its way.
+#[derive(Default)]
+struct Files {
+    fail: AtomicBool,
+    late: AtomicBool,
+    files: Mutex<Vec<(String, String)>>,
+}
+
+impl Archive for Files {
+    fn archive<'a>(
+        &'a self,
+        key: &'a str,
+        jsonl: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no storage");
+            if self.late.swap(false, Ordering::SeqCst) {
+                old_events(1, "1900-01-05T00:00:00Z", 1).await;
+            }
+            let text = String::from_utf8(jsonl)?;
+            self.files.lock().unwrap().push((key.to_owned(), text));
+            Ok(())
+        })
+    }
+}
+
+/// Far older than anything the other tests write, so only these expire.
+async fn old_events(count: i32, at: &str, params: i32) {
+    let mut db = PgConnection::connect(&dsn()).await.unwrap();
+    sqlx::query("INSERT INTO analytics.events (game_id, event_type, params, created_at) SELECT 't-archive', 'old', jsonb_build_object('text', repeat('x', $3)), $2::text::timestamptz FROM generate_series(1, $1)")
+        .bind(count)
+        .bind(at)
+        .bind(params)
+        .execute(&mut db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn old_events_are_archived_once_and_only_then_deleted() {
+    let mut cfg = Config::from_env().unwrap().database;
+    cfg.dsn = dsn();
+    cfg.migration_dsn = None;
+    let store = Arc::new(AnalyticsStore::connect(&cfg).await.unwrap());
+    let mut db = fresh("t-archive").await;
+    store.ensure_game("t-archive").await.unwrap();
+    let left = "SELECT count(*), count(DISTINCT to_regclass('analytics.events_1900_01')) FROM analytics.events WHERE game_id = 't-archive'";
+    let month = "SELECT analytics.create_event_partition($1::text::date)";
+    let hundred_years = std::time::Duration::from_secs(36_500 * 24 * 60 * 60);
+    let worker = |archive: Arc<dyn Archive>| {
+        Worker::new(store.clone(), archive, hundred_years, hundred_years, &cfg).with_batch(10, 1500)
+    };
+
+    // More events with one time than fit in a batch, then some large ones.
+    sqlx::query(month)
+        .bind("1900-01-01")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    old_events(25, "1900-01-05T00:00:00Z", 1).await;
+    old_events(3, "1900-01-06T00:00:00Z", 1000).await;
+
+    let files = Arc::new(Files::default());
+    files.fail.store(true, Ordering::SeqCst);
+    worker(files.clone()).prune().await;
+    let found: (i64, i64) = sqlx::query_as(left).fetch_one(&mut db).await.unwrap();
+    assert_eq!(found, (28, 1), "a failed upload deletes nothing");
+
+    files.fail.store(false, Ordering::SeqCst);
+    files.late.store(true, Ordering::SeqCst);
+    worker(files.clone()).prune().await;
+    let found: (i64, i64) = sqlx::query_as(left).fetch_one(&mut db).await.unwrap();
+    assert_eq!(found, (0, 0));
+    let gone: bool = sqlx::query_scalar("SELECT to_regclass('analytics.events_1900_01') IS NULL")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert!(gone, "the empty month is dropped");
+
+    let files = std::mem::take(&mut *files.files.lock().unwrap());
+    let mut names: Vec<_> = files.iter().map(|(name, _)| name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), files.len(), "no file replaces another");
+    assert!(
+        files.len() >= 5,
+        "large events get smaller files: {names:?}"
+    );
+    let mut ids: Vec<i64> = files
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .map(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(event["game_id"], "t-archive");
+            event["id"].as_i64().unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let lines: usize = files.iter().map(|(_, text)| text.lines().count()).sum();
+    assert_eq!((ids.len(), lines), (29, 29), "each event is there once");
+
+    // Without an archive: a whole month, and events outside of any month.
+    sqlx::query(month)
+        .bind("1901-02-01")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    old_events(5, "1901-02-03T00:00:00Z", 1).await;
+    old_events(5, "1901-05-03T00:00:00Z", 1).await;
+    worker(Arc::new(NullArchive)).prune().await;
+    let (count, _): (i64, i64) = sqlx::query_as(left).fetch_one(&mut db).await.unwrap();
+    assert_eq!(count, 0);
+    let gone: bool = sqlx::query_scalar("SELECT to_regclass('analytics.events_1901_02') IS NULL")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert!(gone);
+}
+
+/// The other tests start with an empty database, so they cannot see a migration
+/// that loses or refuses the data of an older version.
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn an_older_database_keeps_its_data() {
+    let mut server = PgConnection::connect(&dsn()).await.unwrap();
+    let name = format!("reknix_upgrade_{}", uuid::Uuid::new_v4().simple());
+    let run = |sql: String| sqlx::raw_sql(sqlx::AssertSqlSafe(sql));
+    run(format!("CREATE DATABASE {name}"))
+        .execute(&mut server)
+        .await
+        .unwrap();
+    let mut cfg = Config::from_env().unwrap().database;
+    cfg.dsn = format!("{}/{name}", dsn().rsplit_once('/').unwrap().0);
+    cfg.migration_dsn = None;
+
+    let mut db = PgConnection::connect(&cfg.dsn).await.unwrap();
+    sqlx::migrate!("./migrations/unified")
+        .run_to(7, &mut db)
+        .await
+        .unwrap();
+    sqlx::raw_sql("
+        INSERT INTO games.game_registry (game_id) VALUES ('g');
+        INSERT INTO games.write_keys (key, game_id) VALUES ('game_old', 'g');
+        INSERT INTO analytics.players (game_id, player_id, first_seen, last_seen) VALUES ('g', 'p', now() - interval '40 days', now());
+        INSERT INTO analytics.events (game_id, session_id, player_id, event_type, platform, created_at) VALUES
+            ('g', 's', 'p', 'a', 'ios', now() - interval '10 minutes'), ('g', 's', '', 'b', '', now()),
+            ('g', '', 'q', 'a', '', now()), ('g', '', '', 'a', '', now()), ('g', 'x', 'p', 'a', '', '2099-01-01Z')")
+        .execute(&mut db)
+        .await
+        .unwrap();
+
+    let store = AnalyticsStore::connect(&cfg).await.unwrap();
+    store.ensure_partitions().await.unwrap();
+    assert_eq!(
+        store.game_of_key("game_old").await.unwrap().as_deref(),
+        Some("g")
+    );
+    let counts: (i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM analytics.events), (SELECT count(*) FROM analytics.sessions), (SELECT events::bigint FROM analytics.sessions WHERE session_id = 's' AND player_id = 'p' AND platform = 'ios'), (SELECT (last_day - first_day)::bigint FROM analytics.players WHERE player_id = 'p')")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(counts, (5, 2, 2, 40));
+
+    drop(store);
+    drop(db);
+    run(format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&mut server)
+        .await
+        .unwrap();
 }
