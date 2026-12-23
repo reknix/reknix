@@ -21,11 +21,12 @@ offline query verification by preparing `.sqlx` metadata with
 | `error`    | `ApiError` portal plus `IntoResponse` mapping to status codes + JSON envelope.     |
 | `model`    | Wire types: `Event`, `EventBatch`, `Game`, `GameStats`, `Response` (strict parsing). |
 | `metrics`  | Prometheus registry and counters (events ingested, HTTP requests).               |
-| `store`    | PostgreSQL access: pool management, COPY bulk insert, games/players/aggregates.  |
-| `handler`  | HTTP handlers implementing the API contract below.                                |
+| `store`    | PostgreSQL access, one file per topic: `events`, `sessions`, `games`, `stats`.   |
+| `insight`  | Summarizes the params of one event type (pure, no database).                     |
+| `handler`  | HTTP API: router and access control, then `ingest`, `games` and `stats`.          |
 | `worker`   | Retention daemon: periodic archive + prune.                                       |
 | `archive`  | Archival destination behind a trait: S3-compatible (feature `s3`) or `NullArchive`. |
-| `web`      | Embedded single-file dashboard served via `rust-embed`.                           |
+| `web`      | Serves the built dashboard from the binary: precompressed, cached by the browser. |
 | `main`     | Process bootstrap and **DI wiring**: builds `Config` → `Store`/`Metrics`/`Archive` → `Handler` → `Router`, then serves. |
 
 `main` owns all dependency-injection wiring; every other module is constructed
@@ -39,13 +40,18 @@ Replicates the Go API exactly.
 | ------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------- | --------------- |
 | GET    | `/health`                            | Liveness probe; `data.status` reflects DB connectivity.                                                              | 200 `{success,data:{status}}` | 503             |
 | GET    | `/metrics`                           | Prometheus text exposition format.                                                                                   | 200                         | —               |
-| GET    | `/`                                  | Embedded single-file web dashboard.                                                                                  | 200                         | 404             |
-| POST   | `/api/v1/events`                     | `X-Game-Key` auth; max 100 events per batch; body limit; roll-down + COPY insert → `{success:true,message:"ok",data:{accepted:N}}`. | 200                  | 400/401/413/500 |
+| GET    | `/`, `/events`, `/keys`              | The dashboard.                                                                                                       | 200                         | 404             |
+| POST   | `/api/v1/events`                     | `X-Game-Key` auth; max 100 events per batch; body limit; roll-down + insert → `{success:true,message:"ok",data:{accepted:N}}`. | 200                  | 400/401/413/500 |
 | GET    | `/api/v1/games`                      | List registered games.                                                                                               | 200                         | —               |
-| GET    | `/api/v1/stats?game_id=&days=`       | Aggregated stats; `days` defaults to 30, valid range 1..365.                                                         | 200                         | 400             |
+| GET    | `/api/v1/stats?game_id=&days=`       | Active, new and returning players; `days` defaults to 30 (1..365).                                                        | 200                         | 400             |
 | GET    | `/api/v1/games/{game_id}/events?limit=` | Recent events for a game; `limit` defaults to 50, valid range 1..500.                                              | 200                         | 400             |
 
-The read endpoints (`/games`, `/stats`, `/games/{game_id}/events`) need
+| GET    | `/api/v1/games/{game_id}/event-types?days=` | Event types with their counts, most common first.                                                            | 200                         | 401             |
+| GET    | `/api/v1/games/{game_id}/event-types/{event_type}?days=` | One event type: count per day, and what its params contain.                                     | 200                         | 401             |
+| POST   | `/api/v1/games/{game_id}/keys`       | New write key; adds the game when it is new.                                                                         | 201                         | 400/401         |
+| DELETE | `/api/v1/games/{game_id}/keys/{key}` | Deletes a write key.                                                                                                 | 200                         | 401/404         |
+
+Everything except `/events`, `/health` and `/metrics` needs
 `Authorization: Bearer <ADMIN_KEY>` and answer 401 without it. The dashboard asks
 for this key and keeps it for the browser tab only.
 
@@ -54,22 +60,22 @@ memory and reads them again every 30 seconds, so a key deleted through one
 instance stops working on the others within that time. The limits are also kept
 in memory, so each instance counts on its own.
 
-An event with an empty type, a too long field or a NUL character gets a 400 for
-the whole batch.
+An event with an empty type, a too long field, params over 8 KB, an impossible
+date or a NUL character gets a 400 for the whole batch.
 
 ## Game SDKs
 
 `sdks/godot` holds the Godot add-on (MIT) with its tests. The server stays AGPL.
 ## Data model & hot path
 
-- Ingestion writes through the PostgreSQL **COPY protocol** into the `events`
-  table's 10-column layout (`game_id, session_id, player_id, event_type,
-  params, platform, app_version, os_version, country, created_at`), with
-  proper COPY text escaping (backslash, tab, newline).
+- One SQL statement stores a batch: its events, its `sessions` (first and last
+  event, number of events), and `players` only when a player is new or plays on
+  a new day. That is one trip to the database, and a failed batch stores nothing.
 - `games` rows are ensured lazily via an in-memory cache: unknown IDs are
   inserted on first sight instead of rejected.
-- `players` upserts are enqueued on a bounded async queue that **drops on
-  overflow**, so ingestion never blocks on secondary bookkeeping.
+- Events more than 90 days old or one day in the future are stored but make no
+  session: that device has a wrong clock. Events without a player and a session
+  id make none either.
 - The batch-level fields in `EventBatch` are rolled down onto every event in
   the handler before insert.
 
@@ -82,6 +88,23 @@ the whole batch.
   Compiled only behind the default `s3` feature (`aws-sdk-s3`, rustls).
 - Prunes expired events, then deletes rows **before `min(cutoff,
   lastArchived)`** so nothing is dropped before it is safely archived.
+
+- Then deletes the sessions of expired days and the players who were not seen
+  since, and keeps the totals of each day in `reporting.days`. A player who
+  comes back after that counts as new.
+
+## Dashboard
+
+SvelteKit with `adapter-static`: it builds to plain files, so there is no Node
+server. Pages load their data in `+page.ts`; the game and the period are in the
+address. Charts are two small components without a library.
+
+- **Players** reads sessions and saved totals only, never raw events.
+- **Events** reads raw events of one type. Params are summarized from the newest
+  20,000, so the cost stays the same when a game grows.
+- A session counts for the UTC day it started on, and at most 24 hours of it.
+- "Came back after n days" means played exactly n days after the first day.
+  Only days that are over count.
 
 ## Config surface
 
@@ -118,7 +141,7 @@ Read from environment variables in `Config::from_env`, validated at startup.
 - **Graceful shutdown**: in-flight requests drain before the process exits.
 - **Request-ID propagation**: each request gets an ID carried on logs/spans.
 - **gzip**: response compression where the client accepts it.
-- **Timeouts**: 30s API timeout; 5s stats timeout.
+- **Timeouts**: 30s API timeout; 12s for the queries of the dashboard.
 - **Panic recovery**: any handler panic is caught and returns a 500 envelope.
 - **Prometheus**: `/metrics` exposes counters; HTTP requests are labeled by
   method, matched route template and status.
@@ -155,8 +178,8 @@ split by concern:
 | --------- | -------------------------------------------------- | -------------- |
 | `core`    | `schema_migrations`, `version_info`, extensions     | `0001_core`    |
 | `games`   | `game_registry`, `game_settings`                    | `0002_games`   |
-| `analytics` | `events` (partitioned), `players`                 | `0003_analytics` |
-| `reporting` | `daily_game_stats`, `hourly_game_stats`, `player_cohorts`, `funnel_stats` | `0004_reporting` |
+| `analytics` | `events` (partitioned), `sessions`, `players`     | `0003_analytics`, `0008_sessions` |
+| `reporting` | `days`: totals of days whose sessions are deleted  | `0008_sessions` |
 | (partition mgmt) | `create_event_partition()` helper + monthly partitions | `0005_partitions` |
 
 ### Partitioning (`analytics.events`)
@@ -177,11 +200,10 @@ and the next three at startup and then every hour. No external schedule is neede
 > **Note:** the DEFAULT partition holds any row whose month has no partition yet.
 > PostgreSQL refuses to create that month while such rows exist, so
 > `create_event_partition()` moves them first (`0006_partition_backfill.sql`).
-### PgBouncer & COPY compatibility
+### PgBouncer
 
-PgBouncer (v1.24+, transaction pooling) **does** support `COPY FROM STDIN`
-through the standard PostgreSQL wire protocol. No special routing to a direct DB
-connection is required for ingestion.
+PgBouncer works in transaction pooling mode from version 1.21 with
+`max_prepared_statements` above 0. Not tested in CI.
 
 `MIGRATION_DATABASE_URL` is provided as an optional env variable (similar to
 Prisma's `DIRECT_DATABASE_URL`) for DDL operations that should bypass PgBouncer
@@ -190,5 +212,5 @@ unspecified, migrations run over the same DSN as the application pool.
 
 | DSN variable            | Points to  | Used for                                       |
 | ----------------------- | ---------- | ---------------------------------------------- |
-| `DATABASE_URL`          | PgBouncer  | All runtime queries (reads, COPY ingestion)    |
+| `DATABASE_URL`          | PgBouncer  | All runtime queries (reads and ingest)       |
 | `MIGRATION_DATABASE_URL`| Direct PG  | `sqlx::migrate!` DDL only (falls back to `DATABASE_URL`) |

@@ -14,6 +14,8 @@ use sw_analytics_rs::handler::{AppState, Limits, router};
 use sw_analytics_rs::metrics::Metrics;
 use sw_analytics_rs::store::AnalyticsStore;
 use sw_analytics_rs::worker::Leader;
+use time::format_description::well_known::Rfc3339;
+use time::{Duration, OffsetDateTime};
 use tower::ServiceExt;
 
 fn dsn() -> String {
@@ -34,9 +36,8 @@ async fn app_with(admin_key: &str, change: impl FnOnce(&mut Config)) -> (axum::R
     change(&mut cfg);
     let cfg = Arc::new(cfg);
     let store = Arc::new(AnalyticsStore::connect(&cfg.database).await.unwrap());
-    let (player_tx, _) = tokio::sync::mpsc::channel(8);
     let limits = Arc::new(Limits::new(&cfg.limits));
-    let state = AppState { store: store.clone(), cfg, metrics: Metrics::new(), limits, player_tx };
+    let state = AppState { store: store.clone(), cfg, metrics: Metrics::new(), limits };
     (router(state), store)
 }
 
@@ -63,7 +64,7 @@ fn get(path: &str, auth: &str) -> Request<Body> {
 async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {
     let (app, _) = app("read").await;
     let batch = json!({"game_id": "t-flow", "session_id": "s1", "player_id": "p1", "events": [
-        {"event_type": "level_start", "params": {"level": 1}}, {"event_type": "level_end"}]});
+        {"event_type": "level_start", "params": {"text": "tab\t \\ \n \"é\""}}, {"event_type": "level_end"}]});
 
     assert_eq!(call(&app, post(batch.clone(), "wrong")).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(call(&app, post(batch, "write")).await.0, StatusCode::OK);
@@ -76,7 +77,122 @@ async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {
     }
     let (_, stats) = call(&app, get("/api/v1/stats?game_id=t-flow", "Bearer read")).await;
     assert_eq!(stats["data"]["active_today"], 1);
-    assert!(stats["data"]["total_events"].as_i64().unwrap() >= 2);
+    assert!(last(&stats["data"]["daily_stats"])["events"].as_i64().unwrap() >= 2);
+    let (_, latest) = call(&app, get("/api/v1/games/t-flow/events?limit=2", "Bearer read")).await;
+    let latest = latest["data"].as_array().unwrap();
+    assert!(latest.iter().any(|e| e["params"] == json!({"text": "tab\t \\ \n \"é\""})), "{latest:?}");
+    assert!(latest.iter().any(|e| e["params"] == json!({}) && e["session_id"] == "s1" && e["player_id"] == "p1"));
+}
+
+fn last(list: &Value) -> &Value {
+    list.as_array().unwrap().last().unwrap()
+}
+
+/// Empties one game, so a test can run again on the same database.
+async fn fresh(game_id: &str) -> PgConnection {
+    let mut db = PgConnection::connect(&dsn()).await.unwrap();
+    let sql = "DELETE FROM games.game_registry WHERE game_id = $1";
+    sqlx::query(sql).bind(game_id).execute(&mut db).await.unwrap();
+    db
+}
+
+/// A session of ten minutes, `days_ago` days before now.
+fn session(game_id: &str, player: &str, days_ago: i64) -> Value {
+    let start = OffsetDateTime::now_utc() - Duration::days(days_ago) - Duration::minutes(10);
+    let at = |time: OffsetDateTime| time.format(&Rfc3339).unwrap();
+    json!({"game_id": game_id, "player_id": player, "session_id": format!("{player}-{days_ago}"),
+        "platform": "android", "app_version": "1.0", "events": [
+        {"event_type": "start", "timestamp": at(start)},
+        {"event_type": "end", "timestamp": at(start + Duration::minutes(10)), "params": {"level": days_ago, "picks": {"blade": 2}}}]})
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn stats_count_active_new_and_returning_players() {
+    let (app, _) = app("read").await;
+    let game = "t-stats";
+    fresh(game).await;
+    // a: day 3 and day 2 (back after 1 day). b: day 3 only. c: today.
+    for (player, days_ago) in [("a", 3), ("a", 2), ("b", 3), ("c", 0)] {
+        assert_eq!(call(&app, post(session(game, player, days_ago), "write")).await.0, StatusCode::OK);
+    }
+    // Ten more versions, each with an own player: only the most common are listed.
+    for i in 0..10 {
+        let mut batch = session("t-shares", &format!("p{i}"), 0);
+        batch["app_version"] = json!(format!("0.{i}"));
+        assert_eq!(call(&app, post(batch, "write")).await.0, StatusCode::OK);
+    }
+    let (_, body) = call(&app, get("/api/v1/stats?game_id=t-shares", "Bearer read")).await;
+    assert_eq!(body["data"]["app_versions"].as_array().unwrap().len(), 8);
+
+    // The start of d's session came before the player was known.
+    let start = json!({"game_id": game, "session_id": "d-0", "events": [{"event_type": "extra"}]});
+    let known = json!({"game_id": game, "session_id": "d-0", "player_id": "d", "platform": "android", "events": [{"event_type": "extra"}]});
+    for batch in [start, known] {
+        assert_eq!(call(&app, post(batch, "write")).await.0, StatusCode::OK);
+    }
+    // The rest of a session arrives later, and out of order.
+    let more = json!({"game_id": game, "player_id": "c", "session_id": "c-0", "events": [{"event_type": "extra"}]});
+    assert_eq!(call(&app, post(more, "write")).await.0, StatusCode::OK);
+
+    let (_, body) = call(&app, get("/api/v1/stats?game_id=t-stats&days=7", "Bearer read")).await;
+    let stats = &body["data"];
+    assert_eq!(stats["active_7days"], 4);
+    assert_eq!(stats["platforms"], json!([{"name": "android", "players": 4}]));
+    let days = stats["daily_stats"].as_array().unwrap();
+    assert_eq!(days.len(), 7, "days without players are there too");
+    let sum = |field: &str| days.iter().map(|day| day[field].as_i64().unwrap()).sum::<i64>();
+    assert_eq!((sum("new_players"), sum("sessions"), sum("events")), (4, 5, 11));
+    assert!((2400..2460).contains(&sum("seconds")), "{}", sum("seconds"));
+    let first = &stats["retention"][0];
+    assert_eq!((first["day"].as_i64(), first["players"].as_i64()), (Some(1), Some(2)), "c and d started today: too early");
+    assert_eq!(first["returned"], 1);
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn event_pages_show_types_days_and_params() {
+    let (app, _) = app("read").await;
+    let game = "t-events";
+    fresh(game).await;
+    for days_ago in 0..3 {
+        assert_eq!(call(&app, post(session(game, "a", days_ago), "write")).await.0, StatusCode::OK);
+    }
+    let future = json!({"game_id": game, "events": [{"event_type": "end", "timestamp": "2099-01-01T00:00:00Z"}]});
+    assert_eq!(call(&app, post(future, "write")).await.0, StatusCode::OK);
+    let (_, types) = call(&app, get("/api/v1/games/t-events/event-types?days=7", "Bearer read")).await;
+    assert_eq!(types["data"], json!([{"event_type": "end", "count": 3}, {"event_type": "start", "count": 3}]));
+
+    let (_, body) = call(&app, get("/api/v1/games/t-events/event-types/end?days=7", "Bearer read")).await;
+    let detail = &body["data"];
+    assert_eq!(detail["sampled"], 3);
+    assert_eq!(detail["daily"].as_array().unwrap().iter().map(|day| day["count"].as_i64().unwrap()).sum::<i64>(), 3);
+    assert_eq!(detail["params"][0]["numbers"]["max"], 2.0);
+    assert_eq!(detail["params"][1]["totals"], json!([{"name": "blade", "count": 6.0}]));
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn old_sessions_are_deleted_but_their_totals_stay() {
+    let (app, store) = app("read").await;
+    let game = "t-expire";
+    let mut db = fresh(game).await;
+    for (player, days_ago) in [("a", 80), ("b", 80), ("a", 0)] {
+        assert_eq!(call(&app, post(session(game, player, days_ago), "write")).await.0, StatusCode::OK);
+    }
+    let stats = || async {
+        let (_, body) = call(&app, get("/api/v1/stats?game_id=t-expire&days=100", "Bearer read")).await;
+        body["data"]["daily_stats"].clone()
+    };
+    let before = stats().await;
+    let cutoff = (OffsetDateTime::now_utc() - Duration::days(70)).date();
+    for _ in 0..2 {
+        store.expire_sessions(cutoff).await.unwrap();
+        assert_eq!(stats().await, before, "the history does not change");
+    }
+    let count = "SELECT (SELECT count(*) FROM analytics.sessions WHERE game_id = $1), (SELECT count(*) FROM analytics.players WHERE game_id = $1)";
+    let left: (i64, i64) = sqlx::query_as(count).bind(game).fetch_one(&mut db).await.unwrap();
+    assert_eq!(left, (1, 1), "b was not seen again, so nothing about b is left");
 }
 
 fn admin(method: &str, path: &str) -> Request<Body> {
@@ -193,6 +309,10 @@ async fn events_the_database_cannot_store_are_refused_as_a_client_error() {
         json!({"event_type": "x".repeat(65)}),
         json!({"event_type": "a", "params": {"name": "nul \u{0}"}}),
         json!({"event_type": "a", "country": "too long to fit"}),
+        json!({"event_type": ".."}),
+        json!({"event_type": "a", "params": {"text": "x".repeat(9000)}}),
+        json!({"event_type": "a", "timestamp": "9999-12-31T23:59:59-23:59"}),
+        json!({"event_type": "a", "timestamp": "0000-01-01T00:00:00Z"}),
     ] {
         let body = json!({"game_id": "t-limits", "events": [event]});
         assert_eq!(call(&app, post(body.clone(), "write")).await.0, StatusCode::BAD_REQUEST, "{body}");

@@ -49,7 +49,7 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
   state, so it belongs in the DB we already run. Removes an entire service,
   keeps consistency across scaled instances (all hit the same PG), and honors
   the "as few moving parts as possible" goal.
-- **Status:** planned for the dashboard aggregation layer.
+- **Status:** done with ordinary tables, see D-005.
 
 ---
 
@@ -91,6 +91,32 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
   `apps/api/src/config.rs` (`DatabaseConfig::migration_dsn`).
 - **Note:** per-instance Prometheus counters (D-000 base) are expected; scrape
   targets aggregate by job.
+
+---
+
+## D-005: Sessions written at ingest instead of cached aggregates
+
+- **Context:** the dashboard counted raw events on every visit, which gets
+  slower with every event, and all history ended with the 90-day retention.
+- **Considered:**
+  1. **Materialized views** - simple, but each refresh reads all events again,
+     and the numbers are old between refreshes.
+  2. **Daily counters updated at ingest** - smallest, but distinct players cannot
+     be added up over days, and every batch of a game locks the same row.
+  3. **One row per session, updated with its events** - always current, a session
+     is far smaller than its events, and players, play time and returning players
+     all follow from it. Different players write different rows.
+- **Chosen: sessions.** Daily totals are saved only when old sessions are deleted.
+- **Ingest without COPY:** COPY is the fastest way to load thousands of rows, but
+  a batch has at most 100. One `INSERT` from arrays, together with the sessions,
+  saves the extra trips and the transaction around them.
+- **Measured** on a GitHub runner (4 cores, PostgreSQL 18) with 3 million events,
+  before (`dc5b272`) and after: 30 days of players took over 12 s (timeout), now
+  0.18 s; ingest went from 2,480 to 2,650 requests of 20 events per second; the
+  write-ahead log from 677 to 457 bytes per event. One run each, so take small
+  differences as equal.
+- **Files:** `apps/api/src/store/sessions.rs`, `apps/api/src/store/stats.rs`,
+  `apps/api/migrations/unified/0008_sessions.sql`.
 
 ---
 

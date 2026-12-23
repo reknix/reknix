@@ -1,11 +1,22 @@
-import type { components, operations, paths } from "./types";
+import type { components } from "./types";
 
-export type Schemas = components["schemas"];
+type Schemas = components["schemas"];
 export type Event = Schemas["Event"];
 export type EventBatch = Schemas["EventBatch"];
+export type EventDetail = Schemas["EventDetail"];
+export type EventTypeCount = Schemas["EventTypeCount"];
 export type Game = Schemas["Game"];
 export type GameStats = Schemas["GameStats"];
-export type Response = Schemas["Response"];
+export type NumberSummary = Schemas["NumberSummary"];
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
 
 export type ClientOptions = {
   baseUrl: string;
@@ -13,47 +24,38 @@ export type ClientOptions = {
   fetch?: typeof fetch;
 };
 
-export function createClient(options: ClientOptions) {
-  const { baseUrl, headers = {}, fetch: fetchFn = fetch } = options;
-
+/** Every function returns the data of the answer, or throws an `ApiError`. */
+export function createClient({ baseUrl, headers = {}, fetch: send = fetch }: ClientOptions) {
   async function request<T>(path: string, init: RequestInit = {}): Promise<T> {
-    const res = await fetchFn(`${baseUrl}${path}`, {
-      ...init,
-      headers: { ...headers, ...(init.headers ?? {}) },
-    });
-    if (!res.ok) {
-      throw new Error(`API ${init.method ?? "GET"} ${path} failed: ${res.status}`);
+    const res = await send(`${baseUrl}/api/v1${path}`, { ...init, headers: { ...headers, ...init.headers } });
+    const body: Partial<Schemas["Response"]> | null = await res.json().catch(() => null);
+    if (!res.ok || !body?.success) {
+      throw new ApiError(res.status, body?.error || `The server answered with status ${res.status}`);
     }
-    return (await res.json()) as T;
+    return body.data as T;
   }
 
+  const game = (id: string) => `/games/${encodeURIComponent(id)}`;
+
   return {
-    health: () => request<Response>("/health"),
+    listGames: () => request<Game[]>("/games"),
+    /** Also adds the game when it is new. */
+    createKey: (id: string) => request<{ key: string }>(`${game(id)}/keys`, { method: "POST" }),
+    deleteKey: (id: string, key: string) =>
+      request<unknown>(`${game(id)}/keys/${encodeURIComponent(key)}`, { method: "DELETE" }),
 
-    listGames: () => request<Response>("/api/v1/games"),
+    getStats: (id: string, days: number) =>
+      request<GameStats>(`/stats?${new URLSearchParams({ game_id: id, days: String(days) })}`),
+    eventTypes: (id: string, days: number) => request<EventTypeCount[]>(`${game(id)}/event-types?days=${days}`),
+    eventDetail: (id: string, type: string, days: number) =>
+      request<EventDetail>(`${game(id)}/event-types/${encodeURIComponent(type)}?days=${days}`),
+    latestEvents: (id: string, limit = 50) => request<Event[]>(`${game(id)}/events?limit=${limit}`),
 
-    createKey: (gameId: string) =>
-      request<Response>(`/api/v1/games/${encodeURIComponent(gameId)}/keys`, { method: "POST" }),
-
-    deleteKey: (gameId: string, key: string) =>
-      request<Response>(`/api/v1/games/${encodeURIComponent(gameId)}/keys/${key}`, { method: "DELETE" }),
-
-    getStats: (params: { game_id: string; days?: number }) => {
-      const qs = new URLSearchParams({ game_id: params.game_id });
-      if (params.days) qs.set("days", String(params.days));
-      return request<Response>(`/api/v1/stats?${qs}`);
-    },
-
-    latestEvents: (gameId: string, limit?: number) => {
-      const qs = limit ? `?limit=${limit}` : "";
-      return request<Response>(`/api/v1/games/${gameId}/events${qs}`);
-    },
-
-    ingestEvents: (body: EventBatch) =>
-      request<Response>("/api/v1/events", {
+    ingestEvents: (batch: EventBatch) =>
+      request<{ accepted: number }>("/events", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(body),
+        body: JSON.stringify(batch),
       }),
   };
 }

@@ -17,7 +17,7 @@ reknix gives you **your own** telemetry pipeline that runs on hardware you own:
 
 - One lightweight, **static binary** (no runtime, no interpreter, no dockerizing
   a language runtime) — drop it on a box and it runs.
-- **High-throughput ingest** built on PostgreSQL `COPY`, sent in batches,
+- **High-throughput ingest** built on PostgreSQL: one statement per batch,
   so you can throw a lot of events at it without it falling over.
 - Engine-agnostic: any client that can POST JSON can use it. The
   [Godot add-on](sdks/godot/addons/reknix) is ready; Unity, Unreal and Bevy are
@@ -56,11 +56,13 @@ Then ask your servers questions:
 
 | Endpoint | Returns |
 | -------- | ------- |
-| `GET /api/v1/stats` | Total + active (today/7/30d) players, sessions, events, per-type and daily breakdowns |
+| `GET /api/v1/stats` | Active, new and returning players, play time, platforms and versions |
+| `GET /api/v1/games/{id}/event-types` | Event types and how often they happened |
+| `GET /api/v1/games/{id}/event-types/{type}` | One type per day, with a summary of its params |
 | `GET /api/v1/games` | Registered games |
 | `GET /api/v1/games/{id}/events` | Latest events for a game |
 | `GET /health` `GET /metrics` | Liveness + Prometheus metrics |
-| `GET /` | Embedded dashboard |
+| `GET /` | The dashboard |
 
 ```
 $ curl -X POST localhost:8080/api/v1/events \
@@ -172,4 +174,4 @@ service by ensuring network-visible modifications stay open. The game-engine
 SDKs ship under **MIT** so they work inside Unity, Unreal, Godot and Bevy without
 license friction.
 
-Made with Rust, PostgreSQL, SvelteKit, and a whole lot of `COPY`.
+Made with Rust, PostgreSQL, SvelteKit, and as little else as possible.

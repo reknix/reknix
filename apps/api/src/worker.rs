@@ -144,6 +144,11 @@ impl Worker {
             - time::Duration::try_from(self.retention)
                 .expect("retention always fits in time::Duration");
         while self.prune_batch(cutoff).await {}
+        match self.store.expire_sessions(cutoff.date()).await {
+            Ok(0) => {}
+            Ok(days) => tracing::info!(days, "saved the totals of old days and deleted their sessions"),
+            Err(err) => tracing::error!(%err, "failed deleting old sessions"),
+        }
     }
 
     /// Archives up to the batch limit of events older than the cutoff, then

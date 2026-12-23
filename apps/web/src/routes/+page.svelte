@@ -1,269 +1,121 @@
 <script lang="ts">
-  import { createClient } from "@sw-analytics/api-client";
-  import type { Game, GameStats } from "@sw-analytics/api-client";
+  import BarList from "$lib/components/BarList.svelte";
+  import Card from "$lib/components/Card.svelte";
+  import ColumnChart from "$lib/components/ColumnChart.svelte";
+  import Tile from "$lib/components/Tile.svelte";
+  import { day, duration, number, percent } from "$lib/format";
 
-  // The Rust server embeds and serves this dashboard itself, so the API
-  // is always same-origin - no base URL needed.
-  const KEY = "reknix-admin-key";
-  let adminKey = $state(sessionStorage.getItem(KEY) ?? "");
-  let keyInput = $state("");
-  const client = $derived(
-    createClient({ baseUrl: "", headers: { Authorization: `Bearer ${adminKey}` } }),
+  let { data } = $props();
+
+  const daily = $derived(data.stats?.daily_stats ?? []);
+  const total = (field: "new_players" | "sessions" | "seconds" | "events") =>
+    daily.reduce((sum, row) => sum + row[field], 0);
+
+  const players = $derived(
+    daily.map((row) => ({
+      label: day(row.date),
+      values: [Math.max(0, row.players - row.new_players), row.new_players],
+    })),
   );
-
-  function signIn(event: SubmitEvent) {
-    event.preventDefault();
-    sessionStorage.setItem(KEY, keyInput);
-    adminKey = keyInput;
-    keyInput = "";
-  }
-
-  function signOut() {
-    sessionStorage.removeItem(KEY);
-    adminKey = "";
-    games = [];
-    stats = null;
-    error = null;
-  }
-
-  let games = $state<Game[]>([]);
-  let selectedGameId = $state<string | null>(null);
-  let stats = $state<GameStats | null>(null);
-  let loading = $state(true);
-  let error = $state<string | null>(null);
-
-  async function loadStats(gameId: string) {
-    loading = true;
-    error = null;
-    try {
-      const res = await client.getStats({ game_id: gameId });
-      if (!res.success) throw new Error(res.error ?? res.message ?? "Request failed");
-      stats = res.data as GameStats;
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-      stats = null;
-    } finally {
-      loading = false;
-    }
-  }
-
-  async function selectGame(gameId: string) {
-    selectedGameId = gameId;
-    await loadStats(gameId);
-  }
-
-  async function loadGames(api: typeof client, select?: string) {
-    error = null;
-    try {
-      const res = await api.listGames();
-      if (!res.success) throw new Error(res.error ?? res.message ?? "Request failed");
-      games = (res.data as Game[]) ?? [];
-      const gameId = select ?? games[0]?.game_id;
-      if (gameId) {
-        await selectGame(gameId);
-      } else {
-        loading = false;
-      }
-    } catch (e) {
-      error = e instanceof Error ? e.message : String(e);
-      loading = false;
-    }
-  }
-
-  $effect(() => {
-    if (adminKey) loadGames(client);
-  });
-
-  let newGameId = $state("");
-  let keyError = $state<string | null>(null);
-  const selectedGame = $derived(games.find((game) => game.game_id === selectedGameId));
-
-  async function changeKeys(gameId: string, change: () => Promise<unknown>) {
-    keyError = null;
-    try {
-      await change();
-      await loadGames(client, gameId);
-    } catch (e) {
-      keyError = e instanceof Error ? e.message : String(e);
-    }
-  }
-
-  async function addGame(event: SubmitEvent) {
-    event.preventDefault();
-    const gameId = newGameId;
-    await changeKeys(gameId, () => client.createKey(gameId));
-    if (!keyError) newGameId = "";
-  }
-
-  function deleteKey(gameId: string, key: string) {
-    if (confirm(`Delete ${key}? Copies of ${gameId} that use it can no longer send events.`)) {
-      changeKeys(gameId, () => client.deleteKey(gameId, key));
-    }
-  }
+  const playTime = $derived(
+    daily.map((row) => ({ label: day(row.date), values: [row.players ? row.seconds / 60 / row.players : 0] })),
+  );
+  const retention = $derived(
+    (data.stats?.retention ?? [])
+      .filter((row) => row.players > 0)
+      .map((row) => ({
+        label: `Day ${row.day}`,
+        values: [row.returned / row.players],
+        note: `${number(row.returned)} of ${number(row.players)} players`,
+      })),
+  );
 </script>
 
-<h1>reknix dashboard</h1>
+<svelte:head><title>Players - reknix</title></svelte:head>
 
-{#if !adminKey}
-  <form onsubmit={signIn}>
-    <label>
-      Admin key:
-      <input type="password" bind:value={keyInput} autocomplete="current-password" required />
-    </label>
-    <button>Open</button>
-  </form>
+{#if !data.stats}
+  <p>No games yet. <a href="/keys">Add your first game</a> to get a key for it.</p>
+{:else if total("events") === 0}
+  <p>
+    No events in the last {data.days} days. A game needs <a href="/keys">a key</a> to send them.
+  </p>
 {:else}
-  <button onclick={signOut}>Sign out</button>
-{/if}
+  <dl>
+    <Tile label="Active today" value={number(data.stats.active_today)} />
+    <Tile label="Active in 7 days" value={number(data.stats.active_7days)} />
+    <Tile label="Active in 30 days" value={number(data.stats.active_30days)} />
+    <Tile label="New in {data.days} days" value={number(total("new_players"))} />
+    <Tile label="Average session" value={duration(total("seconds") / Math.max(1, total("sessions")))} />
+  </dl>
 
-{#if games.length > 0}
-  <label>
-    Game:
-    <select value={selectedGameId} onchange={(e) => selectGame(e.currentTarget.value)}>
-      {#each games as game (game.game_id)}
-        <option value={game.game_id}>{game.name || game.game_id}</option>
-      {/each}
-    </select>
-  </label>
-{/if}
-
-{#if adminKey && !error}
-  <form onsubmit={addGame}>
-    <label>
-      Add a game:
-      <input bind:value={newGameId} placeholder="my-game" pattern="[A-Za-z0-9._\-]+" maxlength="64" required />
-    </label>
-    <button>Add</button>
-  </form>
-
-  {#if selectedGame}
-    <h2>Keys for {selectedGame.game_id}</h2>
-    <p>Put one in your game. It can only write events for this game.</p>
-    <ul>
-      {#each selectedGame.keys as key (key)}
-        <li><code>{key}</code> <button onclick={() => deleteKey(selectedGame.game_id, key)}>Delete</button></li>
+  <div class="grid">
+    <Card title="Players per day">
+      <ColumnChart
+        label="Players per day"
+        by="Day"
+        columns={players}
+        series={[
+          { name: "Returning", color: "var(--series-1)" },
+          { name: "New", color: "var(--series-2)" },
+        ]}
+      />
+    </Card>
+    <Card title="Players who come back" note="Of the players who started, how many played again exactly that many days later.">
+      {#if retention.length > 0}
+        <ColumnChart
+          label="Players who come back"
+          by="After"
+          columns={retention}
+          series={[{ name: "came back", color: "var(--series-1)" }]}
+          format={percent}
+          showValues
+        />
       {:else}
-        <li>No key yet.</li>
-      {/each}
-    </ul>
-    <button onclick={() => changeKeys(selectedGame.game_id, () => client.createKey(selectedGame.game_id))}>
-      New key
-    </button>
-  {/if}
-  {#if keyError}<p class="error">Error: {keyError}</p>{/if}
-{/if}
-
-{#if !adminKey}
-  <p>Enter the server's ADMIN_KEY to see your games.</p>
-{:else if loading}
-  <p>Loading...</p>
-{:else if error}
-  <p class="error">Error: {error}</p>
-{:else if stats}
-  <section class="summary">
-    <div class="stat">
-      <span class="value">{stats.active_today}</span>
-      <span class="label">active today</span>
+        <p class="muted">Shown two days after the first players start.</p>
+      {/if}
+    </Card>
+    <Card title="Minutes played per player">
+      <ColumnChart
+        label="Minutes played per player"
+        by="Day"
+        columns={playTime}
+        series={[{ name: "minutes", color: "var(--series-1)" }]}
+      />
+    </Card>
+    <div class="stack">
+      <Card title="Players by platform">
+        <BarList
+          label="Players by platform"
+          rows={data.stats.platforms.map(({ name, players }) => ({ name, value: players }))}
+        />
+      </Card>
+      <Card title="Players by game version">
+        <BarList
+          label="Players by game version"
+          rows={data.stats.app_versions.map(({ name, players }) => ({ name, value: players }))}
+        />
+      </Card>
     </div>
-    <div class="stat">
-      <span class="value">{stats.active_7days}</span>
-      <span class="label">active 7d</span>
-    </div>
-    <div class="stat">
-      <span class="value">{stats.active_30days}</span>
-      <span class="label">active 30d</span>
-    </div>
-    <div class="stat">
-      <span class="value">{stats.total_players}</span>
-      <span class="label">total players</span>
-    </div>
-    <div class="stat">
-      <span class="value">{stats.total_sessions}</span>
-      <span class="label">total sessions</span>
-    </div>
-    <div class="stat">
-      <span class="value">{stats.total_events}</span>
-      <span class="label">total events</span>
-    </div>
-  </section>
-
-  <h2>Daily activity</h2>
-  <table>
-    <thead>
-      <tr><th>Date</th><th>Players</th><th>Sessions</th><th>Events</th></tr>
-    </thead>
-    <tbody>
-      {#each stats.daily_stats as day (day.date)}
-        <tr>
-          <td>{day.date}</td>
-          <td>{day.players}</td>
-          <td>{day.sessions}</td>
-          <td>{day.events}</td>
-        </tr>
-      {/each}
-    </tbody>
-  </table>
-
-  <h2>Events by type</h2>
-  <table>
-    <thead>
-      <tr><th>Event type</th><th>Count</th></tr>
-    </thead>
-    <tbody>
-      {#each stats.events_by_type as row (row.event_type)}
-        <tr>
-          <td>{row.event_type}</td>
-          <td>{row.count}</td>
-        </tr>
-      {/each}
-    </tbody>
-  </table>
+  </div>
+  <p class="muted">Days start at midnight UTC.</p>
 {/if}
 
 <style>
-  :global(body) {
-    font-family: system-ui, sans-serif;
-  }
-
-  .summary {
-    display: flex;
-    flex-wrap: wrap;
+  dl {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(9rem, 1fr));
     gap: 1rem;
-    margin: 1rem 0;
+    margin: 0 0 1rem;
   }
 
-  .stat {
-    display: flex;
-    flex-direction: column;
-    padding: 0.75rem 1rem;
-    border: 1px solid #ccc;
-    border-radius: 6px;
-    min-width: 8rem;
+  .stack {
+    display: grid;
+    gap: 1rem;
+    align-content: start;
   }
 
-  .stat .value {
-    font-size: 1.5rem;
-    font-weight: 700;
-  }
-
-  .stat .label {
-    font-size: 0.75rem;
-    color: #666;
-  }
-
-  table {
-    border-collapse: collapse;
-    margin-bottom: 1.5rem;
-  }
-
-  th,
-  td {
-    border: 1px solid #ccc;
-    padding: 0.35rem 0.75rem;
-    text-align: left;
-  }
-
-  .error {
-    color: #b00020;
+  .grid + p {
+    margin-top: 1rem;
+    font-size: 0.875rem;
   }
 </style>

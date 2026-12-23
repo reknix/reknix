@@ -8,6 +8,7 @@ pub mod archive;
 pub mod config;
 pub mod error;
 pub mod handler;
+pub mod insight;
 pub mod limit;
 pub mod metrics;
 pub mod model;

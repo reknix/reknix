@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 use utoipa::ToSchema;
 
 fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<Option<OffsetDateTime>, D::Error>
@@ -83,7 +83,7 @@ impl Event {
         }
     }
 
-    /// Whether every field fits its database column. Checked before the COPY,
+    /// Whether every field fits its database column. Checked before the insert,
     /// because one bad event would otherwise fail the whole batch with a 500
     /// and the game would send it again forever.
     pub fn fits(&self) -> bool {
@@ -98,13 +98,31 @@ impl Event {
             && opt(&self.app_version, 32)
             && opt(&self.os_version, 64)
             && opt(&self.country, 8)
-            && self.params.as_ref().is_none_or(no_nul)
+            && self.params.as_ref().is_none_or(|params| no_nul(params) && json_size(params) <= MAX_PARAMS_BYTES)
+            // A browser drops these from an address, so the dashboard could not open them.
+            && self.event_type != "."
+            && self.event_type != ".."
+            && self.timestamp.is_none_or(|at| at.checked_to_offset(UtcOffset::UTC).is_some_and(|at| at.year() > 0))
     }
+}
 
-    /// `params` defaults to `{}` when absent.
-    pub fn params_or_default(&self) -> Value {
-        self.params.clone().unwrap_or_else(|| Value::Object(Default::default()))
+/// Keeps the event pages fast: they read thousands of events at once.
+const MAX_PARAMS_BYTES: usize = 8 * 1024;
+
+/// The size as JSON, counted without building the text.
+fn json_size(value: &Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
     }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
 /// PostgreSQL's `jsonb` cannot store a NUL character.
@@ -150,34 +168,103 @@ pub struct Game {
     pub keys: Vec<String>,
 }
 
-/// The aggregated view returned by `GET /api/v1/stats`.
+/// The players of one game, from `GET /api/v1/stats`. Days are UTC.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct GameStats {
     pub game_id: String,
-    pub total_events: i64,
-    pub total_sessions: i64,
-    pub total_players: i64,
     pub active_today: i64,
     pub active_7days: i64,
     pub active_30days: i64,
-    pub events_by_type: Vec<EventTypeCount>,
+    /// Every day of the range, oldest first.
     pub daily_stats: Vec<DailyStat>,
+    /// After 1, 3, 7, 14 and 30 days.
+    pub retention: Vec<Retention>,
+    /// The most common ones.
+    pub platforms: Vec<PlayerShare>,
+    pub app_versions: Vec<PlayerShare>,
 }
 
-/// One entry in the per-event-type breakdown.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DailyStat {
+    pub date: String,
+    pub players: i64,
+    /// Players seen for the first time.
+    pub new_players: i64,
+    pub sessions: i64,
+    /// Play time of all sessions.
+    pub seconds: i64,
+    pub events: i64,
+}
+
+/// Of `players` who started, `returned` played again exactly `day` days later.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Retention {
+    pub day: i32,
+    pub players: i64,
+    pub returned: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PlayerShare {
+    pub name: String,
+    pub players: i64,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct EventTypeCount {
     pub event_type: String,
     pub count: i64,
 }
 
-/// One day of aggregated activity.
+/// One event type, from `GET /api/v1/games/{game_id}/event-types/{event_type}`.
 #[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct DailyStat {
+pub struct EventDetail {
+    pub event_type: String,
+    pub daily: Vec<DayCount>,
+    /// How many events `params` is based on: the newest ones.
+    pub sampled: usize,
+    pub params: Vec<ParamSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DayCount {
     pub date: String,
-    pub events: i64,
-    pub sessions: i64,
+    pub count: i64,
+}
+
+/// What one param contains. Usually only one of the three is filled.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ParamSummary {
+    pub name: String,
+    pub numbers: Option<NumberSummary>,
+    /// The most common texts or booleans, with how often they appear.
+    pub values: Vec<NameCount>,
+    /// For an object of numbers: the total of each key.
+    pub totals: Vec<NameCount>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NumberSummary {
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    pub median: f64,
+    /// The size of each bucket. The last one also holds everything above it.
+    pub step: f64,
+    pub buckets: Vec<Bucket>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Bucket {
+    pub from: f64,
+    pub count: i64,
     pub players: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NameCount {
+    pub name: String,
+    pub count: f64,
 }
 
 /// The uniform API envelope used by every endpoint.

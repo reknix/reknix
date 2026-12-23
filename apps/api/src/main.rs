@@ -9,13 +9,13 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use tokio::net::TcpListener;
-use tokio::sync::{broadcast, mpsc};
+use tokio::sync::broadcast;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use sw_analytics_rs::archive::{Archive, NullArchive};
 use sw_analytics_rs::config::{Config, StorageConfig};
-use sw_analytics_rs::handler::{AppState, Limits, PlayerUpdate, router, spawn_player_drain};
+use sw_analytics_rs::handler::{AppState, Limits, router};
 use sw_analytics_rs::metrics::Metrics;
 use sw_analytics_rs::store::AnalyticsStore;
 use sw_analytics_rs::worker::Worker;
@@ -23,9 +23,6 @@ use sw_analytics_rs::worker::Worker;
 #[cfg(target_env = "musl")]
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
-
-/// Buffer for the background player-profile upsert queue (Go: 4096).
-const PLAYER_QUEUE: usize = 4096;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
@@ -50,16 +47,12 @@ async fn main() -> anyhow::Result<()> {
 
     let (shutdown_tx, _) = broadcast::channel::<()>(2);
 
-    let (player_tx, player_rx) = mpsc::channel::<PlayerUpdate>(PLAYER_QUEUE);
-    let metrics = Metrics::new();
     let state = AppState {
         store: store.clone(),
         cfg: Arc::new(cfg.clone()),
-        metrics: metrics.clone(),
+        metrics: Metrics::new(),
         limits: Arc::new(Limits::new(&cfg.limits)),
-        player_tx,
     };
-    let player_drain = spawn_player_drain(state.clone(), player_rx);
 
     let worker = Worker::new(
         store.clone(),
@@ -71,8 +64,7 @@ async fn main() -> anyhow::Result<()> {
     let worker_handle = worker.spawn(shutdown_tx.subscribe());
 
     let app = router(state)
-        .layer(tower_http::catch_panic::CatchPanicLayer::new())
-        .layer(tower_http::compression::CompressionLayer::new().gzip(true));
+        .layer(tower_http::catch_panic::CatchPanicLayer::new());
     let listener = TcpListener::bind(("0.0.0.0", cfg.server.port)).await?;
     let addr = listener.local_addr()?;
     info!(addr = %addr, "listening");
@@ -85,8 +77,6 @@ async fn main() -> anyhow::Result<()> {
         })
         .await?;
 
-    info!("shutdown signal received; draining player queue");
-    let _ = player_drain.await;
     let _ = worker_handle.await;
     info!("server stopped");
     Ok(())

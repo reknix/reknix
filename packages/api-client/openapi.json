@@ -15,7 +15,7 @@
         "tags": [
           "events"
         ],
-        "summary": "Ingests one event batch. Enforces the configured body budget (in lieu of a\nstatically-known `DefaultBodyLimit`), parses and validates the payload,\nrolls batch defaults down onto each event, then queues a player-refresh job\nwhen the batch names a player.",
+        "summary": "Ingests one event batch. Enforces the configured body budget (in lieu of a\nstatically-known `DefaultBodyLimit`), parses and validates the payload,\nrolls batch defaults down onto each event, then stores them.",
         "operationId": "ingest_events",
         "requestBody": {
           "content": {
@@ -116,6 +116,149 @@
           },
           "401": {
             "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
+      }
+    },
+    "/games/{game_id}/event-types": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "The event types of one game, most common first (at most 100).",
+        "operationId": "event_types",
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "path",
+            "description": "Game identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Days up to today (1-365, default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "A list of EventTypeCount in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Query timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
+      }
+    },
+    "/games/{game_id}/event-types/{event_type}": {
+      "get": {
+        "tags": [
+          "events"
+        ],
+        "summary": "One event type: how often per day, and what its params contain.",
+        "operationId": "event_detail",
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "path",
+            "description": "Game identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "event_type",
+            "in": "path",
+            "description": "Event type",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "Days up to today (1-365, default 30)",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "An EventDetail object in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Query timed out",
             "content": {
               "application/json": {
                 "schema": {
@@ -358,7 +501,7 @@
         "tags": [
           "stats"
         ],
-        "summary": "Aggregated stats for one game over a configurable lookback window.",
+        "summary": "The players of one game: active, new and returning, with play time.",
         "operationId": "get_stats",
         "parameters": [
           {
@@ -373,7 +516,7 @@
           {
             "name": "days",
             "in": "query",
-            "description": "Lookback window in days (1-365, default 30)",
+            "description": "Days up to today (1-365, default 30)",
             "required": false,
             "schema": {
               "type": "integer",
@@ -383,7 +526,17 @@
         ],
         "responses": {
           "200": {
-            "description": "Aggregated game statistics",
+            "description": "A GameStats object in data",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Missing game_id",
             "content": {
               "application/json": {
                 "schema": {
@@ -394,16 +547,6 @@
           },
           "401": {
             "description": "Admin key missing or wrong",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Response"
-                }
-              }
-            }
-          },
-          "422": {
-            "description": "Missing game_id",
             "content": {
               "application/json": {
                 "schema": {
@@ -433,14 +576,37 @@
   },
   "components": {
     "schemas": {
+      "Bucket": {
+        "type": "object",
+        "required": [
+          "from",
+          "count",
+          "players"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "from": {
+            "type": "number",
+            "format": "double"
+          },
+          "players": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "DailyStat": {
         "type": "object",
-        "description": "One day of aggregated activity.",
         "required": [
           "date",
-          "events",
+          "players",
+          "new_players",
           "sessions",
-          "players"
+          "seconds",
+          "events"
         ],
         "properties": {
           "date": {
@@ -450,13 +616,39 @@
             "type": "integer",
             "format": "int64"
           },
+          "new_players": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Players seen for the first time."
+          },
           "players": {
             "type": "integer",
             "format": "int64"
           },
+          "seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Play time of all sessions."
+          },
           "sessions": {
             "type": "integer",
             "format": "int64"
+          }
+        }
+      },
+      "DayCount": {
+        "type": "object",
+        "required": [
+          "date",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "date": {
+            "type": "string"
           }
         }
       },
@@ -560,9 +752,40 @@
         },
         "additionalProperties": false
       },
+      "EventDetail": {
+        "type": "object",
+        "description": "One event type, from `GET /api/v1/games/{game_id}/event-types/{event_type}`.",
+        "required": [
+          "event_type",
+          "daily",
+          "sampled",
+          "params"
+        ],
+        "properties": {
+          "daily": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/DayCount"
+            }
+          },
+          "event_type": {
+            "type": "string"
+          },
+          "params": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ParamSummary"
+            }
+          },
+          "sampled": {
+            "type": "integer",
+            "description": "How many events `params` is based on: the newest ones.",
+            "minimum": 0
+          }
+        }
+      },
       "EventTypeCount": {
         "type": "object",
-        "description": "One entry in the per-event-type breakdown.",
         "required": [
           "event_type",
           "count"
@@ -608,17 +831,16 @@
       },
       "GameStats": {
         "type": "object",
-        "description": "The aggregated view returned by `GET /api/v1/stats`.",
+        "description": "The players of one game, from `GET /api/v1/stats`. Days are UTC.",
         "required": [
           "game_id",
-          "total_events",
-          "total_sessions",
-          "total_players",
           "active_today",
           "active_7days",
           "active_30days",
-          "events_by_type",
-          "daily_stats"
+          "daily_stats",
+          "retention",
+          "platforms",
+          "app_versions"
         ],
         "properties": {
           "active_30days": {
@@ -633,30 +855,143 @@
             "type": "integer",
             "format": "int64"
           },
+          "app_versions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlayerShare"
+            }
+          },
           "daily_stats": {
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/DailyStat"
-            }
-          },
-          "events_by_type": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/EventTypeCount"
-            }
+            },
+            "description": "Every day of the range, oldest first."
           },
           "game_id": {
             "type": "string"
           },
-          "total_events": {
-            "type": "integer",
-            "format": "int64"
+          "platforms": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PlayerShare"
+            },
+            "description": "The most common ones."
           },
-          "total_players": {
-            "type": "integer",
-            "format": "int64"
+          "retention": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Retention"
+            },
+            "description": "After 1, 3, 7, 14 and 30 days."
+          }
+        }
+      },
+      "NameCount": {
+        "type": "object",
+        "required": [
+          "name",
+          "count"
+        ],
+        "properties": {
+          "count": {
+            "type": "number",
+            "format": "double"
           },
-          "total_sessions": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "NumberSummary": {
+        "type": "object",
+        "required": [
+          "min",
+          "max",
+          "mean",
+          "median",
+          "step",
+          "buckets"
+        ],
+        "properties": {
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Bucket"
+            }
+          },
+          "max": {
+            "type": "number",
+            "format": "double"
+          },
+          "mean": {
+            "type": "number",
+            "format": "double"
+          },
+          "median": {
+            "type": "number",
+            "format": "double"
+          },
+          "min": {
+            "type": "number",
+            "format": "double"
+          },
+          "step": {
+            "type": "number",
+            "format": "double",
+            "description": "The size of each bucket. The last one also holds everything above it."
+          }
+        }
+      },
+      "ParamSummary": {
+        "type": "object",
+        "description": "What one param contains. Usually only one of the three is filled.",
+        "required": [
+          "name",
+          "values",
+          "totals"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "numbers": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "$ref": "#/components/schemas/NumberSummary"
+              }
+            ]
+          },
+          "totals": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameCount"
+            },
+            "description": "For an object of numbers: the total of each key."
+          },
+          "values": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NameCount"
+            },
+            "description": "The most common texts or booleans, with how often they appear."
+          }
+        }
+      },
+      "PlayerShare": {
+        "type": "object",
+        "required": [
+          "name",
+          "players"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "players": {
             "type": "integer",
             "format": "int64"
           }
@@ -678,6 +1013,29 @@
           },
           "success": {
             "type": "boolean"
+          }
+        }
+      },
+      "Retention": {
+        "type": "object",
+        "description": "Of `players` who started, `returned` played again exactly `day` days later.",
+        "required": [
+          "day",
+          "players",
+          "returned"
+        ],
+        "properties": {
+          "day": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "players": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "returned": {
+            "type": "integer",
+            "format": "int64"
           }
         }
       }
