@@ -286,7 +286,7 @@ export interface components {
         /** @description What one param contains. Usually only one of the three is filled. */
         ParamSummary: {
             name: string;
-            numbers?: null | components["schemas"]["NumberSummary"];
+            numbers?: components["schemas"]["NumberSummary"] | null;
             /** @description For an object of numbers: the total of each key. */
             totals: components["schemas"]["NameCount"][];
             /** @description The most common texts or booleans, with how often they appear. */
