@@ -88,8 +88,37 @@ jobs:
           ./Godot_v$GODOT-stable_linux.x86_64 --headless --path sdks/godot res://tests/test.tscn
           curl -fsS -H 'Authorization: Bearer read' 'localhost:8080/api/v1/stats?game_id=sdk-e2e' | tee stats.json
           jq -e '.data.daily_stats[-1].events == 2 and .data.active_today == 1' stats.json
+      - name: The server accepts what the core crate sends
+        run: |
+          KEY=$(curl -fsS -X POST -H 'Authorization: Bearer read' localhost:8080/api/v1/games/core-e2e/keys | jq -r .data.key)
+          cargo run -q --locked --manifest-path sdks/core/Cargo.toml --example body -- core-e2e > body.json
+          curl --fail-with-body -sS --json @body.json -H "X-Game-Key: $KEY" localhost:8080/api/v1/events
+          curl -fsS -H 'Authorization: Bearer read' 'localhost:8080/api/v1/stats?game_id=core-e2e' |
+            jq -e '.data.daily_stats[-1].events == 2'
       - if: failure()
         run: cat server.log
+
+  sdk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - name: Format and lint the SDK crates
+        run: |
+          for crate in core c; do
+            cargo fmt --check --manifest-path sdks/$crate/Cargo.toml
+            cargo clippy --locked --all-targets --manifest-path sdks/$crate/Cargo.toml -- -D warnings
+          done
+      - name: SDK tests
+        run: |
+          cargo test --locked --manifest-path sdks/core/Cargo.toml
+          cargo test --locked --manifest-path sdks/c/Cargo.toml
+      - name: C example, built against the library and run
+        run: |
+          cargo build --locked --release --manifest-path sdks/c/Cargo.toml
+          cc -std=c11 -Wall -Wextra -Werror -I sdks/c sdks/c/examples/minimal.c \
+            sdks/c/target/release/libreknix.a -lpthread -ldl -lm -o "$RUNNER_TEMP/minimal"
+          cd "$RUNNER_TEMP" && ./minimal
 
   docker:
     runs-on: ubuntu-latest

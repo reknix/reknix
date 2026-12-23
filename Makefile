@@ -18,16 +18,24 @@ build-web: install
 
 test:
 	cargo test --manifest-path apps/api/Cargo.toml
+	cargo test --manifest-path sdks/core/Cargo.toml
+	cargo test --manifest-path sdks/c/Cargo.toml
 	cd apps/web && bun test
 
 lint:
 	cargo fmt --check --manifest-path apps/api/Cargo.toml
 	cargo clippy --locked --all-targets --manifest-path apps/api/Cargo.toml -- -D warnings
+	for crate in core c; do \
+		cargo fmt --check --manifest-path sdks/$$crate/Cargo.toml && \
+		cargo clippy --locked --all-targets --manifest-path sdks/$$crate/Cargo.toml -- -D warnings || exit 1; \
+	done
 	bun run format:check
 	cd apps/web && bun run check
 
 fmt:
 	cargo fmt --manifest-path apps/api/Cargo.toml
+	cargo fmt --manifest-path sdks/core/Cargo.toml
+	cargo fmt --manifest-path sdks/c/Cargo.toml
 	bun run format
 
 gen-api:
