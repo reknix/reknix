@@ -1,9 +1,9 @@
 <script lang="ts">
-  import BarList from "$lib/components/BarList.svelte";
-  import Card from "$lib/components/Card.svelte";
-  import ColumnChart from "$lib/components/ColumnChart.svelte";
-  import Tile from "$lib/components/Tile.svelte";
-  import { day, duration, number, percent } from "$lib/format";
+  import BarList from "#lib/components/BarList.svelte";
+  import Card from "#lib/components/Card.svelte";
+  import ColumnChart from "#lib/components/ColumnChart.svelte";
+  import Tile from "#lib/components/Tile.svelte";
+  import { day, duration, number, percent } from "#lib/format.ts";
 
   let { data } = $props();
 

@@ -1,7 +1,7 @@
 <script lang="ts">
   import { invalidateAll } from "$app/navigation";
-  import Card from "$lib/components/Card.svelte";
-  import { api } from "$lib/session";
+  import Card from "#lib/components/Card.svelte";
+  import { api } from "#lib/session.ts";
 
   let { data } = $props();
   let newGame = $state("");

@@ -2,8 +2,8 @@
   import "../app.css";
   import { goto, invalidateAll } from "$app/navigation";
   import { navigating, page } from "$app/state";
-  import { RANGES, change, readFilter } from "$lib/filter";
-  import { isSignedIn, signIn, signOut } from "$lib/session";
+  import { RANGES, change, readFilter } from "#lib/filter.ts";
+  import { isSignedIn, signIn, signOut } from "#lib/session.ts";
 
   let { data, children } = $props();
   let key = $state("");
@@ -47,8 +47,9 @@
       <div class="filter">
         <nav aria-label="Period">
           {#each RANGES as days (days)}
-            <a href={change(page.url, { days })} aria-current={days === filter.days ? "true" : undefined}>{days} days</a
-            >
+            <a href={change(page.url, { days })} aria-current={days === filter.days ? "true" : undefined}>
+              {days} days
+            </a>
           {/each}
         </nav>
         <select
@@ -63,7 +64,7 @@
       </div>
     {/if}
     <!-- The old numbers stay, dimmed, until the new ones are here. -->
-    <div class="content" class:busy={navigating.to} aria-busy={navigating.to !== null}>
+    <div class={["content", { busy: navigating.to }]} aria-busy={navigating.to !== null}>
       {@render children()}
     </div>
   {:else}

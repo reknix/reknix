@@ -1,11 +1,11 @@
 <script lang="ts">
   import type { NumberSummary } from "@reknix/api-client";
   import { page } from "$app/state";
-  import BarList from "$lib/components/BarList.svelte";
-  import Card from "$lib/components/Card.svelte";
-  import ColumnChart from "$lib/components/ColumnChart.svelte";
-  import { change } from "$lib/filter";
-  import { bucket, day, number } from "$lib/format";
+  import BarList from "#lib/components/BarList.svelte";
+  import Card from "#lib/components/Card.svelte";
+  import ColumnChart from "#lib/components/ColumnChart.svelte";
+  import { change } from "#lib/filter.ts";
+  import { bucket, day, number } from "#lib/format.ts";
 
   let { data } = $props();
 
