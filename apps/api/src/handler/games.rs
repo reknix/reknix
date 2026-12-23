@@ -8,16 +8,24 @@ use serde_json::json;
 
 use super::AppState;
 use crate::error::{ApiError, INVALID_GAME_ID, UNKNOWN_KEY};
-use crate::model::Response as Envelope;
+use crate::model::{Game, Response as Envelope};
+
+/// The `data` of a new key, for the API spec.
+#[derive(utoipa::ToSchema)]
+pub struct NewKey {
+    pub key: String,
+}
 
 /// Lists all registered games.
 #[utoipa::path(
     get,
-    path = "/games",
+    path = "/api/v1/games",
     tag = "games",
     responses(
-        (status = 200, description = "List of registered games", body = Envelope),
-        (status = 401, description = "Admin key missing or wrong", body = Envelope)
+        (status = 200, description = "List of registered games", body = Vec<Game>),
+        (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
+        (status = 504, description = "Took too long, no body")
     ),
     security(("admin_key" = []))
 )]
@@ -35,13 +43,15 @@ pub async fn list_games(State(state): State<AppState>) -> Response {
 /// new. Existing keys keep working.
 #[utoipa::path(
     post,
-    path = "/games/{game_id}/keys",
+    path = "/api/v1/games/{game_id}/keys",
     tag = "games",
     params(("game_id" = String, Path, description = "Letters, digits, '-', '_' or '.', at most 64")),
     responses(
-        (status = 201, description = "The new key, in data.key", body = Envelope),
+        (status = 201, description = "The new key", body = NewKey),
         (status = 400, description = "Invalid game_id", body = Envelope),
-        (status = 401, description = "Admin key missing or wrong", body = Envelope)
+        (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
+        (status = 504, description = "Took too long, no body")
     ),
     security(("admin_key" = []))
 )]
@@ -66,16 +76,18 @@ pub async fn create_key(State(state): State<AppState>, Path(game_id): Path<Strin
 /// Deletes a key. Copies of the game that use it can no longer send events.
 #[utoipa::path(
     delete,
-    path = "/games/{game_id}/keys/{key}",
+    path = "/api/v1/games/{game_id}/keys/{key}",
     tag = "games",
     params(
         ("game_id" = String, Path, description = "Game identifier"),
         ("key" = String, Path, description = "The key to delete")
     ),
     responses(
-        (status = 200, description = "Key deleted", body = Envelope),
+        (status = 200, description = "Key deleted", body = Object),
         (status = 401, description = "Admin key missing or wrong", body = Envelope),
-        (status = 404, description = "The game has no such key", body = Envelope)
+        (status = 404, description = "The game has no such key", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
+        (status = 504, description = "Took too long, no body")
     ),
     security(("admin_key" = []))
 )]

@@ -147,6 +147,7 @@ impl AnalyticsStore {
             active_today: active.0,
             active_7days: active.1,
             active_30days: active.2,
+            retention_days: self.retention_days,
             platforms: share(true),
             app_versions: share(false),
             retention: retention
@@ -231,6 +232,7 @@ impl AnalyticsStore {
                 .collect(),
             sampled: summary.events(),
             params: summary.finish(),
+            retention_days: self.retention_days,
         })
     }
 }

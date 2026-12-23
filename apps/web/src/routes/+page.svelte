@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { page } from "$app/state";
   import BarList from "#lib/components/BarList.svelte";
   import Card from "#lib/components/Card.svelte";
   import ColumnChart from "#lib/components/ColumnChart.svelte";
@@ -8,8 +9,12 @@
   let { data } = $props();
 
   const daily = $derived(data.stats?.daily_stats ?? []);
-  const total = (field: "new_players" | "sessions" | "seconds" | "events") =>
-    daily.reduce((sum, row) => sum + row[field], 0);
+  const total = (field: "new_players" | "sessions" | "seconds") => daily.reduce((sum, row) => sum + row[field], 0);
+
+  // The server sends only the biggest groups.
+  const SHARES = 8;
+  const cut = (rows: unknown[]) => (rows.length === SHARES ? `Only the ${SHARES} with the most players.` : undefined);
+  const retained = $derived(data.stats?.retention_days ?? 0);
 
   const players = $derived(
     daily.map((row) => ({
@@ -35,15 +40,20 @@
 
 {#if !data.stats}
   <p>No games yet. <a href="/keys">Add your first game</a> to get a key for it.</p>
-{:else if total("events") === 0}
+{:else if total("sessions") === 0 && data.stats.active_30days === 0}
   <p>
-    No events in the last {data.days} days. A game needs <a href="/keys">a key</a> to send them.
+    No play sessions in the last {data.days} days. An event counts here only with a player_id or session_id. See what arrived
+    in <a href={"/events" + page.url.search}>Events</a>. A game needs <a href={"/keys" + page.url.search}>a key</a>
+    to send events.
   </p>
 {:else}
   <dl>
     <Tile label="Active today" value={number(data.stats.active_today)} />
     <Tile label="Active in 7 days" value={number(data.stats.active_7days)} />
-    <Tile label="Active in 30 days" value={number(data.stats.active_30days)} />
+    <Tile
+      label={retained > 0 && retained < 30 ? `Active in 30 days (only ${retained} kept)` : "Active in 30 days"}
+      value={number(data.stats.active_30days)}
+    />
     <Tile label="New in {data.days} days" value={number(total("new_players"))} />
     <Tile label="Average session" value={duration(total("seconds") / Math.max(1, total("sessions")))} />
   </dl>
@@ -86,13 +96,13 @@
       />
     </Card>
     <div class="stack">
-      <Card title="Players by platform">
+      <Card title="Players by platform" note={cut(data.stats.platforms)}>
         <BarList
           label="Players by platform"
           rows={data.stats.platforms.map(({ name, players }) => ({ name, value: players }))}
         />
       </Card>
-      <Card title="Players by game version">
+      <Card title="Players by game version" note={cut(data.stats.app_versions)}>
         <BarList
           label="Players by game version"
           rows={data.stats.app_versions.map(({ name, players }) => ({ name, value: players }))}

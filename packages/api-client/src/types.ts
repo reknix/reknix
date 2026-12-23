@@ -1,5 +1,5 @@
 export interface paths {
-    "/events": {
+    "/api/v1/events": {
         parameters: {
             query?: never;
             header?: never;
@@ -20,7 +20,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/games": {
+    "/api/v1/games": {
         parameters: {
             query?: never;
             header?: never;
@@ -37,7 +37,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/games/{game_id}/event-types": {
+    "/api/v1/games/{game_id}/event-types": {
         parameters: {
             query?: never;
             header?: never;
@@ -54,7 +54,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/games/{game_id}/event-types/{event_type}": {
+    "/api/v1/games/{game_id}/event-types/{event_type}": {
         parameters: {
             query?: never;
             header?: never;
@@ -71,7 +71,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/games/{game_id}/events": {
+    "/api/v1/games/{game_id}/events": {
         parameters: {
             query?: never;
             header?: never;
@@ -88,7 +88,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/games/{game_id}/keys": {
+    "/api/v1/games/{game_id}/keys": {
         parameters: {
             query?: never;
             header?: never;
@@ -108,7 +108,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/games/{game_id}/keys/{key}": {
+    "/api/v1/games/{game_id}/keys/{key}": {
         parameters: {
             query?: never;
             header?: never;
@@ -120,6 +120,23 @@ export interface paths {
         post?: never;
         /** Deletes a key. Copies of the game that use it can no longer send events. */
         delete: operations["delete_key"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The players of one game: active, new and returning, with play time. */
+        get: operations["get_stats"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -142,27 +159,14 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/stats": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** The players of one game: active, new and returning, with play time. */
-        get: operations["get_stats"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @description The `data` of an accepted batch, for the API spec. */
+        Accepted: {
+            accepted: number;
+        };
         Bucket: {
             /** Format: int64 */
             count: number;
@@ -228,6 +232,11 @@ export interface components {
             daily: components["schemas"]["DayCount"][];
             event_type: string;
             params: components["schemas"]["ParamSummary"][];
+            /**
+             * Format: int64
+             * @description Days that events are kept. 0 keeps them forever.
+             */
+            retention_days: number;
             /** @description How many events `params` is based on: the newest ones. */
             sampled: number;
         };
@@ -261,11 +270,24 @@ export interface components {
             platforms: components["schemas"]["PlayerShare"][];
             /** @description After 1, 3, 7, 14 and 30 days. */
             retention: components["schemas"]["Retention"][];
+            /**
+             * Format: int64
+             * @description Days that sessions are kept. 0 keeps them forever.
+             */
+            retention_days: number;
+        };
+        /** @description The `data` of the health check, for the API spec. */
+        Health: {
+            status: string;
         };
         NameCount: {
             /** Format: double */
             count: number;
             name: string;
+        };
+        /** @description The `data` of a new key, for the API spec. */
+        NewKey: {
+            key: string;
         };
         NumberSummary: {
             buckets: components["schemas"]["Bucket"][];
@@ -282,6 +304,8 @@ export interface components {
              * @description The size of each bucket. The last one also holds everything above it.
              */
             step: number;
+            /** @description Every value is a whole number. */
+            whole: boolean;
         };
         /** @description What one param contains. Usually only one of the three is filled. */
         ParamSummary: {
@@ -341,6 +365,17 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["Accepted"];
+                    };
+                };
+            };
+            /** @description Invalid body or missing fields */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
                     "application/json": components["schemas"]["Response"];
                 };
             };
@@ -371,15 +406,6 @@ export interface operations {
                     "application/json": components["schemas"]["Response"];
                 };
             };
-            /** @description Invalid body or missing fields */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Response"];
-                };
-            };
             /** @description Too much data, wait for Retry-After seconds */
             429: {
                 headers: {
@@ -388,6 +414,22 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Response"];
                 };
+            };
+            /** @description The database failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Took too long, no body */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -406,7 +448,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response"];
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["Game"][];
+                    };
                 };
             };
             /** @description Admin key missing or wrong */
@@ -417,6 +461,22 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Response"];
                 };
+            };
+            /** @description The database failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Took too long, no body */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -435,8 +495,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description A list of EventTypeCount in data */
+            /** @description Event types with their counts */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["EventTypeCount"][];
+                    };
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -444,8 +515,8 @@ export interface operations {
                     "application/json": components["schemas"]["Response"];
                 };
             };
-            /** @description Admin key missing or wrong */
-            401: {
+            /** @description The database failed */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -481,8 +552,19 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description An EventDetail object in data */
+            /** @description Days and params of the type */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["EventDetail"];
+                    };
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -490,8 +572,8 @@ export interface operations {
                     "application/json": components["schemas"]["Response"];
                 };
             };
-            /** @description Admin key missing or wrong */
-            401: {
+            /** @description The database failed */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -531,11 +613,22 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response"];
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["Event"][];
+                    };
                 };
             };
             /** @description Admin key missing or wrong */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description The database failed */
+            500: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -566,13 +659,15 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description The new key, in data.key */
+            /** @description The new key */
             201: {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response"];
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["NewKey"];
+                    };
                 };
             };
             /** @description Invalid game_id */
@@ -592,6 +687,22 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["Response"];
                 };
+            };
+            /** @description The database failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Took too long, no body */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
         };
     };
@@ -615,7 +726,9 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response"];
+                    "application/json": components["schemas"]["Response"] & {
+                        data: Record<string, never>;
+                    };
                 };
             };
             /** @description Admin key missing or wrong */
@@ -629,6 +742,85 @@ export interface operations {
             };
             /** @description The game has no such key */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description The database failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Took too long, no body */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    get_stats: {
+        parameters: {
+            query: {
+                /** @description Game identifier */
+                game_id: string;
+                /** @description Days up to today (1-365, default 30) */
+                days?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The players of the game */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["GameStats"];
+                    };
+                };
+            };
+            /** @description Missing game_id */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description The database failed */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Query timed out */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -653,63 +845,13 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Response"];
+                    "application/json": components["schemas"]["Response"] & {
+                        data: components["schemas"]["Health"];
+                    };
                 };
             };
             /** @description Service degraded */
             503: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Response"];
-                };
-            };
-        };
-    };
-    get_stats: {
-        parameters: {
-            query: {
-                /** @description Game identifier */
-                game_id: string;
-                /** @description Days up to today (1-365, default 30) */
-                days?: number;
-            };
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description A GameStats object in data */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Response"];
-                };
-            };
-            /** @description Missing game_id */
-            400: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Response"];
-                };
-            };
-            /** @description Admin key missing or wrong */
-            401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Response"];
-                };
-            };
-            /** @description Query timed out */
-            504: {
                 headers: {
                     [name: string]: unknown;
                 };

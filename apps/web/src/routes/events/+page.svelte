@@ -5,16 +5,20 @@
   import Card from "#lib/components/Card.svelte";
   import ColumnChart from "#lib/components/ColumnChart.svelte";
   import { change } from "#lib/filter.ts";
-  import { bucket, day, number } from "#lib/format.ts";
+  import { bucket, day, near, number } from "#lib/format.ts";
 
   let { data } = $props();
 
+  // The server sends only the most common. A full list may be cut.
+  const TYPES = 100;
+  const NAMES = 12;
+  const retained = $derived(data.detail?.retention_days ?? 0);
   const series = [{ name: "events", color: "var(--series-1)" }];
   const count = $derived(data.detail?.daily.reduce((sum, row) => sum + row.count, 0) ?? 0);
   const rows = (counts: { name: string; count: number }[]) => counts.map(({ name, count }) => ({ name, value: count }));
   const columns = (numbers: NumberSummary) =>
     numbers.buckets.map(({ from, count, players }, i) => ({
-      label: number(from),
+      label: near(from, numbers.step),
       title: bucket(numbers, i),
       values: [count],
       note: `${number(players)} ${players === 1 ? "player" : "players"}`,
@@ -23,11 +27,17 @@
 
 <svelte:head><title>Events - reknix</title></svelte:head>
 
+{#if retained > 0 && retained < data.days}
+  <p class="muted">Events are kept for {retained} days. Older days show as zero.</p>
+{/if}
 {#if data.types.length === 0}
   <p>No events in the last {data.days} days. A game needs <a href="/keys">a key</a> to send them.</p>
 {:else}
   <div class="grid">
-    <Card title="Event types" note="Choose one to see what is in it.">
+    <Card
+      title="Event types"
+      note="Choose one to see what is in it.{data.types.length === TYPES ? ` Only the ${TYPES} most common.` : ''}"
+    >
       <BarList
         label="Event types"
         rows={data.types.map(({ event_type, count }) => ({
@@ -59,10 +69,20 @@
           </Card>
         {/if}
         {#if values.length > 0}
-          <Card title={name} note="How often each value was sent."><BarList label={name} rows={rows(values)} /></Card>
+          <Card
+            title={name}
+            note="How often each value was sent.{values.length === NAMES ? ` Only the ${NAMES} most common.` : ''}"
+          >
+            <BarList label={name} rows={rows(values)} />
+          </Card>
         {/if}
         {#if totals.length > 0}
-          <Card title={name} note="Total of each, highest first."><BarList label={name} rows={rows(totals)} /></Card>
+          <Card
+            title={name}
+            note="Total of each, highest first.{totals.length === NAMES ? ` Only the ${NAMES} highest.` : ''}"
+          >
+            <BarList label={name} rows={rows(totals)} />
+          </Card>
         {/if}
       {/each}
     {/if}

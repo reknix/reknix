@@ -10,7 +10,7 @@
     "version": "0.1.0"
   },
   "paths": {
-    "/events": {
+    "/api/v1/events": {
       "post": {
         "tags": [
           "events"
@@ -30,6 +30,31 @@
         "responses": {
           "200": {
             "description": "Events accepted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Accepted"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid body or missing fields",
             "content": {
               "application/json": {
                 "schema": {
@@ -68,16 +93,6 @@
               }
             }
           },
-          "422": {
-            "description": "Invalid body or missing fields",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Response"
-                }
-              }
-            }
-          },
           "429": {
             "description": "Too much data, wait for Retry-After seconds",
             "content": {
@@ -87,6 +102,19 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The database failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took too long, no body"
           }
         },
         "security": [
@@ -96,7 +124,7 @@
         ]
       }
     },
-    "/games": {
+    "/api/v1/games": {
       "get": {
         "tags": [
           "games"
@@ -109,7 +137,25 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Game"
+                          }
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -123,6 +169,19 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The database failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took too long, no body"
           }
         },
         "security": [
@@ -132,7 +191,7 @@
         ]
       }
     },
-    "/games/{game_id}/event-types": {
+    "/api/v1/games/{game_id}/event-types": {
       "get": {
         "tags": [
           "events"
@@ -162,7 +221,35 @@
         ],
         "responses": {
           "200": {
-            "description": "A list of EventTypeCount in data",
+            "description": "Event types with their counts",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/EventTypeCount"
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -171,8 +258,8 @@
               }
             }
           },
-          "401": {
-            "description": "Admin key missing or wrong",
+          "500": {
+            "description": "The database failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -199,7 +286,7 @@
         ]
       }
     },
-    "/games/{game_id}/event-types/{event_type}": {
+    "/api/v1/games/{game_id}/event-types/{event_type}": {
       "get": {
         "tags": [
           "events"
@@ -238,7 +325,32 @@
         ],
         "responses": {
           "200": {
-            "description": "An EventDetail object in data",
+            "description": "Days and params of the type",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/EventDetail"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
             "content": {
               "application/json": {
                 "schema": {
@@ -247,8 +359,8 @@
               }
             }
           },
-          "401": {
-            "description": "Admin key missing or wrong",
+          "500": {
+            "description": "The database failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -275,7 +387,7 @@
         ]
       }
     },
-    "/games/{game_id}/events": {
+    "/api/v1/games/{game_id}/events": {
       "get": {
         "tags": [
           "events"
@@ -309,13 +421,41 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "type": "array",
+                          "items": {
+                            "$ref": "#/components/schemas/Event"
+                          }
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
           },
           "401": {
             "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The database failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -342,7 +482,7 @@
         ]
       }
     },
-    "/games/{game_id}/keys": {
+    "/api/v1/games/{game_id}/keys": {
       "post": {
         "tags": [
           "games"
@@ -362,11 +502,26 @@
         ],
         "responses": {
           "201": {
-            "description": "The new key, in data.key",
+            "description": "The new key",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/NewKey"
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -390,6 +545,19 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The database failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took too long, no body"
           }
         },
         "security": [
@@ -399,7 +567,7 @@
         ]
       }
     },
-    "/games/{game_id}/keys/{key}": {
+    "/api/v1/games/{game_id}/keys/{key}": {
       "delete": {
         "tags": [
           "games"
@@ -432,7 +600,22 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "type": "object"
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -456,6 +639,19 @@
                 }
               }
             }
+          },
+          "500": {
+            "description": "The database failed",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "504": {
+            "description": "Took too long, no body"
           }
         },
         "security": [
@@ -465,38 +661,7 @@
         ]
       }
     },
-    "/health": {
-      "get": {
-        "tags": [
-          "health"
-        ],
-        "summary": "Liveness check against the database pool.",
-        "operationId": "health",
-        "responses": {
-          "200": {
-            "description": "Service healthy",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Response"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "Service degraded",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Response"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/stats": {
+    "/api/v1/stats": {
       "get": {
         "tags": [
           "stats"
@@ -526,11 +691,26 @@
         ],
         "responses": {
           "200": {
-            "description": "A GameStats object in data",
+            "description": "The players of the game",
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Response"
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/GameStats"
+                        }
+                      }
+                    }
+                  ]
                 }
               }
             }
@@ -547,6 +727,16 @@
           },
           "401": {
             "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "The database failed",
             "content": {
               "application/json": {
                 "schema": {
@@ -572,10 +762,69 @@
           }
         ]
       }
+    },
+    "/health": {
+      "get": {
+        "tags": [
+          "health"
+        ],
+        "summary": "Liveness check against the database pool.",
+        "operationId": "health",
+        "responses": {
+          "200": {
+            "description": "Service healthy",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "allOf": [
+                    {
+                      "$ref": "#/components/schemas/Response"
+                    },
+                    {
+                      "type": "object",
+                      "required": [
+                        "data"
+                      ],
+                      "properties": {
+                        "data": {
+                          "$ref": "#/components/schemas/Health"
+                        }
+                      }
+                    }
+                  ]
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Service degraded",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Accepted": {
+        "type": "object",
+        "description": "The `data` of an accepted batch, for the API spec.",
+        "required": [
+          "accepted"
+        ],
+        "properties": {
+          "accepted": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
       "Bucket": {
         "type": "object",
         "required": [
@@ -759,7 +1008,8 @@
           "event_type",
           "daily",
           "sampled",
-          "params"
+          "params",
+          "retention_days"
         ],
         "properties": {
           "daily": {
@@ -776,6 +1026,11 @@
             "items": {
               "$ref": "#/components/schemas/ParamSummary"
             }
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Days that events are kept. 0 keeps them forever."
           },
           "sampled": {
             "type": "integer",
@@ -840,7 +1095,8 @@
           "daily_stats",
           "retention",
           "platforms",
-          "app_versions"
+          "app_versions",
+          "retention_days"
         ],
         "properties": {
           "active_30days": {
@@ -884,6 +1140,23 @@
               "$ref": "#/components/schemas/Retention"
             },
             "description": "After 1, 3, 7, 14 and 30 days."
+          },
+          "retention_days": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Days that sessions are kept. 0 keeps them forever."
+          }
+        }
+      },
+      "Health": {
+        "type": "object",
+        "description": "The `data` of the health check, for the API spec.",
+        "required": [
+          "status"
+        ],
+        "properties": {
+          "status": {
+            "type": "string"
           }
         }
       },
@@ -903,6 +1176,18 @@
           }
         }
       },
+      "NewKey": {
+        "type": "object",
+        "description": "The `data` of a new key, for the API spec.",
+        "required": [
+          "key"
+        ],
+        "properties": {
+          "key": {
+            "type": "string"
+          }
+        }
+      },
       "NumberSummary": {
         "type": "object",
         "required": [
@@ -911,6 +1196,7 @@
           "mean",
           "median",
           "step",
+          "whole",
           "buckets"
         ],
         "properties": {
@@ -940,6 +1226,10 @@
             "type": "number",
             "format": "double",
             "description": "The size of each bucket. The last one also holds everything above it."
+          },
+          "whole": {
+            "type": "boolean",
+            "description": "Every value is a whole number."
           }
         }
       },

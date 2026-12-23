@@ -54,7 +54,9 @@ jobs:
           bun --cwd apps/web run test
           bun --cwd apps/web run build
       - name: Check the API client
-        run: bun --cwd packages/api-client run check
+        run: |
+          bun --cwd packages/api-client run check
+          bun --cwd packages/api-client run test
       - uses: actions/cache@v6
         with:
           path: |
@@ -95,6 +97,11 @@ jobs:
           curl --fail-with-body -sS --json @body.json -H "X-Game-Key: $KEY" localhost:8080/api/v1/events
           curl -fsS -H 'Authorization: Bearer read' 'localhost:8080/api/v1/stats?game_id=core-e2e' |
             jq -e '.data.daily_stats[-1].events == 2'
+      - name: The dashboard in a browser, against that server
+        working-directory: apps/web
+        run: |
+          bunx playwright install --with-deps chromium
+          bun run test:e2e
       - if: failure()
         run: cat server.log
 

@@ -6,17 +6,19 @@ import type { LayoutLoad } from "./$types";
 export const prerender = true;
 export const ssr = false;
 
-type Loaded = { games: Game[] | null; problem?: string };
+// `signedIn` is loaded data, so the page redraws when a key is added or removed.
+type Loaded = { games: Game[] | null; signedIn: boolean; problem?: string };
 
 export const load: LayoutLoad = async ({ fetch }): Promise<Loaded> => {
-  if (!isSignedIn()) return { games: null };
+  if (!isSignedIn()) return { games: null, signedIn: false };
   try {
-    return { games: await api(fetch).listGames() };
+    return { games: await api(fetch).listGames(), signedIn: true };
   } catch (error) {
     if (error instanceof ApiError && error.status === 401) {
       signOut();
-      return { games: null, problem: "The server did not accept this key." };
+      return { games: null, signedIn: false, problem: "The server did not accept this key." };
     }
-    return { games: null, problem: `Could not load your games: ${error instanceof Error ? error.message : error}` };
+    const problem = `Could not load your games: ${error instanceof Error ? error.message : error}`;
+    return { games: null, signedIn: true, problem };
   }
 };

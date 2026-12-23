@@ -6,8 +6,12 @@ export const RANGES = [7, 30, 90];
 export function readFilter(url: { searchParams: Pick<URLSearchParams, "get"> }, games: Game[] | null) {
   const id = url.searchParams.get("game");
   const days = Number(url.searchParams.get("days"));
+  const found = games?.find((game) => game.game_id === id);
+  // Never show another game than the one the address names.
+  const unknown = id !== null && !found && !!games?.length;
   return {
-    game: games?.find((game) => game.game_id === id) ?? games?.[0],
+    game: unknown ? undefined : (found ?? games?.[0]),
+    unknown,
     days: RANGES.includes(days) ? days : 30,
   };
 }
