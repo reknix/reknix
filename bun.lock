@@ -8,6 +8,9 @@
     "apps/web": {
       "name": "@sw-analytics/web",
       "version": "0.1.0",
+      "dependencies": {
+        "@sw-analytics/api-client": "workspace:*",
+      },
       "devDependencies": {
         "@sveltejs/adapter-auto": "^6.0.0",
         "@sveltejs/kit": "^2.0.0",
