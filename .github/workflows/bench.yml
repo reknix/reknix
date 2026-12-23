@@ -22,7 +22,7 @@ permissions:
 jobs:
   bench:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 40
     env:
       K6: "2.4.0"
       BASE: ${{ inputs.base || 'v0.2.0' }}

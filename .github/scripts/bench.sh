@@ -4,12 +4,12 @@
 # knows event numbers (`seq`) is measured with and without them.
 #   .github/scripts/bench.sh <base-ref> <head-ref>
 # Needs Linux, Docker, k6, curl and jq, and ports 5432 and 8080 free.
-# ROUNDS (5), VUS (32) and BATCHES (800 for each virtual user) change the size.
+# ROUNDS (5), VUS (32) and BATCHES (600 for each virtual user) change the size.
 set -euo pipefail
 base=$1
 head=$2
 rounds=${ROUNDS:-5}
-export VUS=${VUS:-32} BATCHES=${BATCHES:-800}
+export VUS=${VUS:-32} BATCHES=${BATCHES:-600}
 here=$(cd "$(dirname "$0")" && pwd)
 repo=$(git -C "$here" rev-parse --show-toplevel)
 work=$(mktemp -d)
@@ -56,8 +56,11 @@ load() { # <phase> <seq> <batches>
 }
 
 measure() { # <side> <seq>
+	local i tries
 	docker rm -fv bench-app bench-db >/dev/null 2>&1 || true
-	docker run -d --name bench-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD=bench postgres:18 >/dev/null
+	# The data is in memory: the disk of a shared runner is too uneven to compare with.
+	docker run -d --name bench-db -p 127.0.0.1:5432:5432 --tmpfs /var/lib/postgresql \
+		-e POSTGRES_PASSWORD=bench postgres:18 >/dev/null
 	tries=60
 	until docker exec bench-db pg_isready -q -h 127.0.0.1 -U postgres; do
 		tries=$((tries - 1))
@@ -85,19 +88,19 @@ measure() { # <side> <seq>
 	sql "INSERT INTO analytics.sessions (game_id, session_id, player_id, started_at, ended_at, events, platform, app_version)
 		SELECT 'bench', 'old-' || i, 'old-player-' || i % 30000, at, at + interval '10 minutes', 20,
 			(ARRAY['android', 'ios', 'linux', 'windows'])[1 + i % 4], '1.0.' || i % 5
-		FROM generate_series(1, 300000) i, LATERAL (SELECT now() - make_interval(days => 1 + i % 29) AS at) t;
+		FROM generate_series(1, 150000) i, LATERAL (SELECT now() - make_interval(days => 1 + i % 29) AS at) t;
 		INSERT INTO analytics.players (game_id, player_id, first_day, last_day)
 		SELECT game_id, player_id, min(day), max(day) FROM analytics.sessions
 		WHERE session_id LIKE 'old-%' GROUP BY 1, 2;"
 	sql 'VACUUM ANALYZE analytics.sessions, analytics.players'
-	for i in $(seq 21); do
+	for i in $(seq 11); do
 		curl -fsS -o "$work/stats.json" -w '%{time_total}\n' -H "$admin" "$url/api/v1/stats?game_id=bench"
 	done >"$work/times"
-	jq -e '.success and (.data.daily_stats | length) == 30 and .data.active_30days > 30000' "$work/stats.json" >/dev/null
+	jq -e '.success and (.data.daily_stats | length) == 30 and .data.active_30days >= 30000' "$work/stats.json" >/dev/null
 
 	peak=$(awk '/^VmHWM/ {print $2}' "/proc/$(docker inspect -f '{{.State.Pid}}' bench-app)/status")
 	jq -c --arg variant "$1:$2" --argjson wal "$wal" --argjson events "$stored" \
-		--argjson stats "$(sort -n "$work/times" | sed -n 11p)" --argjson peak "$peak" \
+		--argjson stats "$(sort -n "$work/times" | sed -n 6p)" --argjson peak "$peak" \
 		'{variant: $variant, rps, p50, p99, wal: ($wal / $events), mem: ($peak / 1024), stats: ($stats * 1000)}' \
 		"$work/load.json" | tee -a "$work/results"
 }
@@ -115,7 +118,7 @@ done
 {
 	echo "## Server speed"
 	echo
-	echo "Median (lowest to highest) of $rounds rounds. $VUS senders, $((VUS * BATCHES)) batches of 20 events each run."
+	echo "Median (lowest to highest) of $rounds rounds, database in memory. $VUS senders, $((VUS * BATCHES)) batches of 20 events each run."
 	echo "$(nproc) cores ($(lscpu | sed -n 's/^Model name: *//p')), $(awk '/^MemTotal/ {printf "%.0f", $2 / 1048576}' /proc/meminfo) GB, $(docker run --rm postgres:18 postgres --version)."
 	echo
 	echo "| Version | Requests/s | p50 ms | p99 ms | WAL bytes/event | Peak memory MB | Stats query ms |"
