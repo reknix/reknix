@@ -17,7 +17,7 @@ reknix gives you **your own** telemetry pipeline that runs on hardware you own:
 
 - One lightweight, **static binary** (no runtime, no interpreter, no dockerizing
   a language runtime) — drop it on a box and it runs.
-- **High-throughput ingest** built on PostgreSQL `COPY`, sent in batches,
+- **High-throughput ingest** built on PostgreSQL: one statement per batch,
   so you can throw a lot of events at it without it falling over.
 - Engine-agnostic: any client that can POST JSON can use it. The
   [Godot add-on](sdks/godot/addons/reknix) is ready; Unity, Unreal and Bevy are
@@ -174,4 +174,4 @@ service by ensuring network-visible modifications stay open. The game-engine
 SDKs ship under **MIT** so they work inside Unity, Unreal, Godot and Bevy without
 license friction.
 
-Made with Rust, PostgreSQL, SvelteKit, and a whole lot of `COPY`.
+Made with Rust, PostgreSQL, SvelteKit, and as little else as possible.

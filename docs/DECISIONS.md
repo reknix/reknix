@@ -110,6 +110,11 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
 - **Ingest without COPY:** COPY is the fastest way to load thousands of rows, but
   a batch has at most 100. One `INSERT` from arrays, together with the sessions,
   saves the extra trips and the transaction around them.
+- **Measured** on a GitHub runner (4 cores, PostgreSQL 18) with 3 million events,
+  before (`dc5b272`) and after: 30 days of players took over 12 s (timeout), now
+  0.18 s; ingest went from 2,480 to 2,650 requests of 20 events per second; the
+  write-ahead log from 677 to 457 bytes per event. One run each, so take small
+  differences as equal.
 - **Files:** `apps/api/src/store/sessions.rs`, `apps/api/src/store/stats.rs`,
   `apps/api/migrations/unified/0008_sessions.sql`.
 

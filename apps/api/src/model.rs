@@ -83,7 +83,7 @@ impl Event {
         }
     }
 
-    /// Whether every field fits its database column. Checked before the COPY,
+    /// Whether every field fits its database column. Checked before the insert,
     /// because one bad event would otherwise fail the whole batch with a 500
     /// and the game would send it again forever.
     pub fn fits(&self) -> bool {
