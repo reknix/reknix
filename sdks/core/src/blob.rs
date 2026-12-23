@@ -1,11 +1,13 @@
 //! The saved state. Little endian:
 //!
 //! `"RKNX"`, version, flags, player id (16), session id (16), session start and
-//! end (f64), then every event as length (u32) and JSON, then a checksum (u32)
-//! of everything before it. Damaged or cut-off bytes fail the checksum.
+//! end (f64), the platform and versions as length (u16) and JSON members, then
+//! every event as length (u32) and JSON, then a checksum (u32) of everything
+//! before it. Damaged or cut-off bytes fail the checksum. Version 1 is the same
+//! without the platform and versions, and is still read.
 
 const MAGIC: &[u8; 4] = b"RKNX";
-const VERSION: u8 = 1;
+const VERSION: u8 = 2;
 const CONSENT: u8 = 1;
 const PLAYER: u8 = 2;
 const SESSION: u8 = 4;
@@ -17,6 +19,8 @@ pub struct State<'a> {
     pub consent: bool,
     pub player: Option<[u8; 16]>,
     pub session: Option<Session>,
+    /// The platform and versions of the run that saved. Empty in version 1.
+    pub versions: &'a [u8],
     events: &'a [u8],
 }
 
@@ -48,12 +52,19 @@ pub fn read(blob: &[u8]) -> Option<State<'_>> {
     let (data, sum) = blob.split_at(blob.len().checked_sub(4)?);
     if data.len() < HEADER
         || !data.starts_with(MAGIC)
-        || data[4] != VERSION
+        || !(1..=VERSION).contains(&data[4])
         || checksum(data) != u32::from_le_bytes(array(sum, 0)?)
     {
         return None;
     }
     let flags = data[5];
+    let mut events = &data[HEADER..];
+    let mut versions: &[u8] = &[];
+    if data[4] > 1 {
+        let len = usize::from(u16::from_le_bytes(array(events, 0)?));
+        versions = events.get(2..2 + len)?;
+        events = &events[2 + len..];
+    }
     Some(State {
         consent: flags & CONSENT != 0,
         player: (flags & PLAYER != 0).then_some(array(data, 6)?),
@@ -62,7 +73,8 @@ pub fn read(blob: &[u8]) -> Option<State<'_>> {
             f64::from_le_bytes(array(data, 38)?),
             f64::from_le_bytes(array(data, 46)?),
         )),
-        events: &data[HEADER..],
+        versions,
+        events,
     })
 }
 
@@ -74,6 +86,7 @@ impl<'a> Writer<'a> {
         consent: bool,
         player: Option<[u8; 16]>,
         session: Option<Session>,
+        versions: &[u8],
     ) -> Self {
         out.clear();
         out.extend_from_slice(MAGIC);
@@ -87,6 +100,9 @@ impl<'a> Writer<'a> {
         out.extend_from_slice(&id);
         out.extend_from_slice(&start.to_le_bytes());
         out.extend_from_slice(&end.to_le_bytes());
+        // At most a few hundred bytes: the three texts are cut.
+        out.extend_from_slice(&(versions.len() as u16).to_le_bytes());
+        out.extend_from_slice(versions);
         Writer(out)
     }
 

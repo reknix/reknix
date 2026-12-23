@@ -13,7 +13,7 @@ The static library also needs the system libraries that `cargo rustc --release -
 
 What your game does:
 
-1. `reknix_new` with 16 fresh random bytes, then `reknix_load` with what you stored last time.
+1. `reknix_new` with 16 fresh random bytes (NULL or all zero gives no client), then `reknix_load` with what you stored last time.
 2. `reknix_set_consent(client, 1, now)` after the player agrees. Nothing is recorded before that.
 3. Record events when something happens, and call `reknix_poll` every frame.
 4. When it returns a body, `POST` it to `/api/v1/events` with `X-Game-Key`, then call `reknix_response` with the status (0 if it failed).
@@ -30,7 +30,7 @@ What your game does:
 | `reknix_response` | The HTTP status of that body |
 | `reknix_flush` | Sends at the next poll |
 | `reknix_pause`, `reknix_resume`, `reknix_close` | App life cycle |
-| `reknix_save` | Bytes to store, only when something changed |
+| `reknix_save` | Bytes to store: at once after important changes, every 5 seconds for new events |
 | `reknix_pending` | Events not yet accepted |
 
 ```c
@@ -48,4 +48,5 @@ const char *body = reknix_poll(r, now, &len);
 if (body) start_request(body, len); /* later: reknix_response(r, status, now) */
 ```
 
-The whole loop, with storage and a place for your HTTP client, is in [examples/minimal.c](examples/minimal.c).
+The whole loop, with safe storage and a place for your HTTP client, is in [examples/minimal.c](examples/minimal.c).
+Names and keys are cut to 64 characters, text values to 1,024, and a param that takes the params over 8,000 bytes is left out.

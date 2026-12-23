@@ -7,12 +7,10 @@ const T: f64 = 1_790_000_000.0;
 
 fn config() -> Config<'static> {
     Config {
-        game_id: "test-game",
         platform: "linux",
         app_version: "1.0",
         os_version: "6",
-        seed: *b"0123456789abcdef",
-        ..Config::default()
+        ..Config::new("test-game", *b"0123456789abcdef")
     }
 }
 
@@ -431,6 +429,144 @@ fn dates() {
     }
 }
 
+#[test]
+fn new_events_are_stored_every_five_seconds() {
+    let mut c = agreed();
+    assert!(c.save().is_some(), "consent is stored at once");
+    c.track("a", &[], T + 1.0);
+    assert!(c.save().is_none(), "too soon");
+    let _ = c.poll(T + 4.9);
+    assert!(c.save().is_none());
+    let _ = c.poll(T + 5.0);
+    let blob = c.save().expect("five seconds later").to_vec();
+    assert_eq!(restart(&blob, T + 9.0).pending(), 4, "with the new event");
+    let _ = c.poll(T + 20.0);
+    assert!(c.save().is_none(), "nothing new, however long it takes");
+
+    c.track("b", &[], T - 100.0);
+    assert!(c.save().is_some(), "a clock set back does not stop saving");
+    c.pause(T - 99.0);
+    assert!(c.save().is_some(), "a pause is stored at once");
+    c.close(T - 98.0);
+    assert!(c.save().is_some(), "and so is a close");
+}
+
+#[test]
+fn events_after_a_close_get_a_new_session() {
+    // With the slice, and one param at a time without a time.
+    for one_at_a_time in [false, true] {
+        let mut c = agreed();
+        c.close(T + 5.0);
+        if one_at_a_time {
+            // Only to tell the client the time.
+            c.flush(T + 8.0);
+            c.begin("still_playing");
+            c.param("level", Value::Int(2));
+            c.end(T + 8.0);
+        } else {
+            c.track("still_playing", &[("level", Value::Int(2))], T + 8.0);
+        }
+        let events = drain(&mut c, T + 8.0);
+        let names: Vec<&str> = events
+            .iter()
+            .map(|e| e["event_type"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            names,
+            [
+                "session_start",
+                "session_end",
+                "session_start",
+                "still_playing"
+            ]
+        );
+        assert_eq!(events[3]["session_id"], events[2]["session_id"]);
+        assert_ne!(events[2]["session_id"], events[0]["session_id"]);
+        assert_eq!(events[2]["timestamp"], events[3]["timestamp"]);
+        assert_eq!(events[3]["params"]["level"], 2);
+    }
+
+    let mut c = agreed();
+    c.close(T);
+    c.track("..", &[], T);
+    c.track("session_end", &[], T);
+    assert_eq!(c.pending(), 3, "no session for these");
+    c.track("session_start", &[], T);
+    assert_eq!(c.pending(), 5, "one new session, not one after another");
+}
+
+#[test]
+fn restored_events_keep_their_platform_and_versions() {
+    let mut c = agreed();
+    c.track(
+        "old",
+        &[("app_version", Value::Str("\"timestamp\":\""))],
+        T + 1.0,
+    );
+    c.flush(T + 1.0);
+    c.poll(T + 1.0).unwrap();
+    let first = c.save().unwrap().to_vec();
+
+    let update = |blob: &[u8], app_version: &'static str| {
+        let mut c = Client::new(Config {
+            app_version,
+            seed: [app_version.len() as u8; 16],
+            ..config()
+        });
+        c.load(blob, T + 100.0);
+        c
+    };
+    let mut second = update(&first, "1.1");
+    let second = second.save().unwrap().to_vec();
+    // A second update before anything was sent.
+    let mut third = update(&second, "1.22");
+    let events = drain(&mut third, T + 100.0);
+    let versions: Vec<Option<&str>> = events.iter().map(|e| e["app_version"].as_str()).collect();
+    // session_start, old and session_end of the first run, then the second run
+    // and its end, then this run.
+    assert_eq!(
+        versions,
+        [
+            Some("1.0"),
+            Some("1.0"),
+            Some("1.0"),
+            Some("1.1"),
+            Some("1.1"),
+            None
+        ]
+    );
+    assert_eq!(events[1]["platform"], "linux");
+    assert_eq!(events[1]["os_version"], "6");
+
+    let mut same = update(&first, "1.0");
+    assert!(
+        drain(&mut same, T + 100.0)
+            .iter()
+            .all(|e| e.get("app_version").is_none()),
+        "nothing is added without an update"
+    );
+}
+
+#[test]
+fn state_saved_by_version_1_is_read() {
+    let mut blob = b"RKNX\x01\x03".to_vec();
+    blob.extend_from_slice(&[5; 16]);
+    blob.extend_from_slice(&[0; 32]);
+    let event = br#"{"event_type":"old","session_id":"s","timestamp":"2026-01-01T00:00:00Z"}"#;
+    blob.extend_from_slice(&(event.len() as u32).to_le_bytes());
+    blob.extend_from_slice(event);
+    let sum = blob.iter().fold(0x811c_9dc5u32, |sum, &b| {
+        (sum ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    blob.extend_from_slice(&sum.to_le_bytes());
+
+    let mut c = restart(&blob, T);
+    let events = drain(&mut c, T);
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0]["event_type"], "old");
+    assert!(events[0].get("app_version").is_none());
+}
+
 /// xorshift64*, enough to make test input.
 struct Random(u64);
 
@@ -477,7 +613,7 @@ fn random_blobs_never_panic() {
         let mut noise: Vec<u8> = (0..r.below(200)).map(|_| r.below(256) as u8).collect();
         restart(&noise, T);
         // With our header and a right checksum, the lengths are still random.
-        noise.splice(0..0, *b"RKNX\x01\x07");
+        noise.splice(0..0, [b'R', b'K', b'N', b'X', 1 + r.below(2) as u8, 7]);
         let sum = noise.iter().fold(0x811c_9dc5u32, |sum, &b| {
             (sum ^ u32::from(b)).wrapping_mul(0x0100_0193)
         });

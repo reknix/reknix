@@ -9,13 +9,13 @@ fn main() {
     let now = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0.0, |time| time.as_secs_f64());
+    let game_id = std::env::args().nth(1).expect("usage: body <game id>");
+    // A real game takes 16 random bytes from the system.
+    let seed = now.to_be_bytes().repeat(2).try_into().unwrap();
     let mut client = Client::new(Config {
-        game_id: &std::env::args().nth(1).expect("usage: body <game id>"),
         platform: std::env::consts::OS,
         app_version: "1.0",
-        // A real game takes 16 random bytes from the system.
-        seed: now.to_be_bytes().repeat(2).try_into().unwrap(),
-        ..Config::default()
+        ..Config::new(&game_id, seed)
     });
     client.set_consent(true, now);
     client.track(
