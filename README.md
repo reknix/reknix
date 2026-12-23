@@ -56,11 +56,13 @@ Then ask your servers questions:
 
 | Endpoint | Returns |
 | -------- | ------- |
-| `GET /api/v1/stats` | Total + active (today/7/30d) players, sessions, events, per-type and daily breakdowns |
+| `GET /api/v1/stats` | Active, new and returning players, play time, platforms and versions |
+| `GET /api/v1/games/{id}/event-types` | Event types and how often they happened |
+| `GET /api/v1/games/{id}/event-types/{type}` | One type per day, with a summary of its params |
 | `GET /api/v1/games` | Registered games |
 | `GET /api/v1/games/{id}/events` | Latest events for a game |
 | `GET /health` `GET /metrics` | Liveness + Prometheus metrics |
-| `GET /` | Embedded dashboard |
+| `GET /` | The dashboard |
 
 ```
 $ curl -X POST localhost:8080/api/v1/events \

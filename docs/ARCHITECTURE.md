@@ -144,7 +144,7 @@ Read from environment variables in `Config::from_env`, validated at startup.
 - **Graceful shutdown**: in-flight requests drain before the process exits.
 - **Request-ID propagation**: each request gets an ID carried on logs/spans.
 - **gzip**: response compression where the client accepts it.
-- **Timeouts**: 30s API timeout; 5s stats timeout.
+- **Timeouts**: 30s API timeout; 12s for the queries of the dashboard.
 - **Panic recovery**: any handler panic is caught and returns a 500 envelope.
 - **Prometheus**: `/metrics` exposes counters; HTTP requests are labeled by
   method, matched route template and status.
