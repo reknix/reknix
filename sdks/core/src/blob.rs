@@ -3,11 +3,12 @@
 //! `"RKNX"`, version, flags, player id (16), session id (16), session start and
 //! end (f64), the platform and versions as length (u16) and JSON members, then
 //! every event as length (u32) and JSON, then a checksum (u32) of everything
-//! before it. Damaged or cut-off bytes fail the checksum. Version 1 is the same
-//! without the platform and versions, and is still read.
+//! before it. Damaged or cut-off bytes fail the checksum. Since version 3, the
+//! number of the last event (u32) is before the platform and versions, and since
+//! version 2 there are platform and versions. Older versions are still read.
 
 const MAGIC: &[u8; 4] = b"RKNX";
-const VERSION: u8 = 2;
+const VERSION: u8 = 3;
 const CONSENT: u8 = 1;
 const PLAYER: u8 = 2;
 const SESSION: u8 = 4;
@@ -19,6 +20,8 @@ pub struct State<'a> {
     pub consent: bool,
     pub player: Option<[u8; 16]>,
     pub session: Option<Session>,
+    /// The number of the last event of the session. 0 before version 3.
+    pub seq: u32,
     /// The platform and versions of the run that saved. Empty in version 1.
     pub versions: &'a [u8],
     events: &'a [u8],
@@ -60,6 +63,11 @@ pub fn read(blob: &[u8]) -> Option<State<'_>> {
     let flags = data[5];
     let mut events = &data[HEADER..];
     let mut versions: &[u8] = &[];
+    let mut seq = 0;
+    if data[4] > 2 {
+        seq = u32::from_le_bytes(array(events, 0)?);
+        events = &events[4..];
+    }
     if data[4] > 1 {
         let len = usize::from(u16::from_le_bytes(array(events, 0)?));
         versions = events.get(2..2 + len)?;
@@ -73,6 +81,7 @@ pub fn read(blob: &[u8]) -> Option<State<'_>> {
             f64::from_le_bytes(array(data, 38)?),
             f64::from_le_bytes(array(data, 46)?),
         )),
+        seq,
         versions,
         events,
     })
@@ -86,6 +95,7 @@ impl<'a> Writer<'a> {
         consent: bool,
         player: Option<[u8; 16]>,
         session: Option<Session>,
+        seq: u32,
         versions: &[u8],
     ) -> Self {
         out.clear();
@@ -100,6 +110,7 @@ impl<'a> Writer<'a> {
         out.extend_from_slice(&id);
         out.extend_from_slice(&start.to_le_bytes());
         out.extend_from_slice(&end.to_le_bytes());
+        out.extend_from_slice(&seq.to_le_bytes());
         // At most a few hundred bytes: the three texts are cut.
         out.extend_from_slice(&(versions.len() as u16).to_le_bytes());
         out.extend_from_slice(versions);

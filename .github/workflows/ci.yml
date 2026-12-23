@@ -97,7 +97,10 @@ jobs:
         run: |
           KEY=$(curl -fsS -X POST -H 'Authorization: Bearer read' localhost:8080/api/v1/games/core-e2e/keys | jq -r .data.key)
           cargo run -q --locked --manifest-path sdks/core/Cargo.toml --example body -- core-e2e > body.json
-          curl --fail-with-body -sS --json @body.json -H "X-Game-Key: $KEY" localhost:8080/api/v1/events
+          # Twice, as after a lost answer: the events count once.
+          for _ in 1 2; do
+            curl --fail-with-body -sS --json @body.json -H "X-Game-Key: $KEY" localhost:8080/api/v1/events
+          done
           curl -fsS -H 'Authorization: Bearer read' 'localhost:8080/api/v1/stats?game_id=core-e2e' |
             jq -e '.data.daily_stats[-1].events == 2'
       - name: The dashboard in a browser, against that server

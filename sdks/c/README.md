@@ -9,6 +9,7 @@ cargo build --release   # in this folder; the library is in target/release
 ```
 
 You get `reknix.dll`, `libreknix.so` or `libreknix.dylib`, a static library, and [`reknix.h`](reknix.h).
+Every change is tested on Linux and Windows, not on macOS.
 The static library also needs the system libraries that `cargo rustc --release --crate-type staticlib -- --print native-static-libs` lists.
 
 What your game does:
@@ -50,3 +51,5 @@ if (body) start_request(body, len); /* later: reknix_response(r, status, now) */
 
 The whole loop, with safe storage and a place for your HTTP client, is in [examples/minimal.c](examples/minimal.c).
 Names and keys are cut to 64 characters, text values to 1,024, and a param that takes the params over 8,000 bytes is left out.
+A request without an answer is sent again. Events are numbered in their session, so the server skips those it has.
+This needs a server newer than 0.2.0: update the server first, because an older one refuses the numbers.

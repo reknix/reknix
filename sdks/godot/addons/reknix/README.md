@@ -25,4 +25,5 @@ Reknix.track("level_end", {"level": 3, "won": true, "seconds": 41})
   Control characters other than tab and line breaks are removed.
 - **The game key is not a secret.** Anyone can read it from a shipped game. It can only add events to this game.
   Never put the `ADMIN_KEY` in a game.
-- A request that times out can be sent again, so an event can rarely count twice.
+- **Nothing counts twice.** A request without an answer is sent again. Events are numbered, so the server skips those
+  it has. This needs a server newer than 0.2.0: update the server first, because an older one refuses the numbers.

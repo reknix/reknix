@@ -60,3 +60,5 @@ Params are numbers, booleans and text, not lists or objects.
 Names and keys are cut to 64 characters, text values to 1,024, and a param that takes the params over 8,000 bytes is left out.
 Store the bytes so that a crash cannot leave half a file: write a temporary file, then rename it over the old one.
 After a game update, events of the old version keep their platform and versions.
+A request without an answer is sent again. Events are numbered in their session, so the server skips those it has.
+This needs a server newer than 0.2.0: update the server first, because an older one refuses the numbers.

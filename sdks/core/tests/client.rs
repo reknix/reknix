@@ -547,6 +547,67 @@ fn restored_events_keep_their_platform_and_versions() {
     );
 }
 
+fn numbers(events: &[Json]) -> Vec<Option<i64>> {
+    events.iter().map(|e| e["seq"].as_i64()).collect()
+}
+
+#[test]
+fn events_are_numbered_in_their_session() {
+    let mut c = agreed();
+    c.track("a", &[("seq", Value::Int(9))], T);
+    c.flush(T);
+    let first = poll(&mut c, T).unwrap();
+    c.response(0, T);
+    // Stored here, then one more event that never reaches the disk.
+    let blob = c.save().unwrap().to_vec();
+    c.track("lost", &[], T);
+    c.close(T + 1.0);
+    c.track("next", &[], T + 1.0);
+    let events = drain(&mut c, T + 1.0);
+    assert_eq!(events[..2], first["events"].as_array().unwrap()[..]);
+    assert_eq!(numbers(&events), [1, 2, 3, 4, 1, 2].map(Some));
+
+    let again = drain(&mut restart(&blob, T + 9.0), T + 9.0);
+    assert_eq!(again[..2], events[..2], "the same numbers after a restart");
+    let end = again[2]["seq"].as_i64().unwrap();
+    assert_eq!(again[2]["event_type"], "session_end");
+    assert!(end > 4, "no number that a lost event may have had");
+    assert_eq!(again[3]["seq"], 1);
+}
+
+#[test]
+fn numbers_leave_a_gap_where_events_were_dropped() {
+    let mut c = agreed();
+    for _ in 0..MAX_QUEUE + 20 {
+        c.track("n", &[], T);
+    }
+    let numbers = numbers(&drain(&mut c, T));
+    let last = MAX_QUEUE as i64 + 21;
+    assert_eq!(numbers.last().unwrap(), &Some(last));
+    assert!(numbers.is_sorted_by(|a, b| a < b), "always rising");
+    assert_eq!(numbers.len() as i64, last - numbers[0].unwrap() + 1);
+}
+
+#[test]
+fn state_saved_by_version_2_is_read() {
+    let mut c = agreed();
+    c.track("old", &[], T);
+    let new = c.save().unwrap();
+    // Without the number and the checksum.
+    let mut blob = [&new[..54], &new[58..new.len() - 4]].concat();
+    blob[4] = 2;
+    let sum = blob.iter().fold(0x811c_9dc5u32, |sum, &b| {
+        (sum ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    });
+    blob.extend_from_slice(&sum.to_le_bytes());
+    let events = drain(&mut restart(&blob, T + 9.0), T + 9.0);
+    let names: Vec<_> = events.iter().map(|e| &e["event_type"]).collect();
+    assert_eq!(
+        names,
+        ["session_start", "old", "session_end", "session_start"]
+    );
+}
+
 #[test]
 fn state_saved_by_version_1_is_read() {
     let mut blob = b"RKNX\x01\x03".to_vec();
@@ -613,7 +674,7 @@ fn random_blobs_never_panic() {
         let mut noise: Vec<u8> = (0..r.below(200)).map(|_| r.below(256) as u8).collect();
         restart(&noise, T);
         // With our header and a right checksum, the lengths are still random.
-        noise.splice(0..0, [b'R', b'K', b'N', b'X', 1 + r.below(2) as u8, 7]);
+        noise.splice(0..0, [b'R', b'K', b'N', b'X', 1 + r.below(3) as u8, 7]);
         let sum = noise.iter().fold(0x811c_9dc5u32, |sum, &b| {
             (sum ^ u32::from(b)).wrapping_mul(0x0100_0193)
         });

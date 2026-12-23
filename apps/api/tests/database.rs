@@ -811,6 +811,70 @@ async fn old_events_are_archived_once_and_only_then_deleted() {
     assert!(gone);
 }
 
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn events_sent_again_count_once() {
+    let (app, _) = app("read").await;
+    let game = "t-again";
+    let mut db = fresh(game).await;
+    let batch = |session: &str, numbers: std::ops::RangeInclusive<i32>| {
+        let events: Vec<Value> = numbers
+            .map(|n| json!({"event_type": format!("e{n}"), "session_id": session, "seq": n}))
+            .collect();
+        json!({"game_id": game, "player_id": "p", "events": events})
+    };
+    let send = async |body: Value| call(&app, post(body, "write")).await;
+
+    // Several copies at once: the first may still run when the game tries again.
+    let copy = || send(batch("s", 1..=3));
+    let answers = tokio::join!(copy(), copy(), copy(), copy(), copy());
+    for (status, body) in [answers.0, answers.1, answers.2, answers.3, answers.4] {
+        assert_eq!(
+            (status, &body["data"]["accepted"]),
+            (StatusCode::OK, &json!(3))
+        );
+    }
+    // After a restart the same events come with later ones, in another batch.
+    send(batch("s", 2..=5)).await;
+    // A batch that was held up on its way, after newer ones.
+    send(batch("s", 1..=2)).await;
+    // The end of one session and the start of the next, twice.
+    let mut both = batch("s", 6..=6);
+    let next = batch("s2", 1..=2)["events"].as_array().unwrap().clone();
+    both["events"].as_array_mut().unwrap().extend(next);
+    send(both.clone()).await;
+    send(both).await;
+    // A gap is fine: the game drops its oldest events when too many wait.
+    send(batch("s", 50..=50)).await;
+
+    let count = "SELECT session_id, count(*), count(DISTINCT event_type), (SELECT events::bigint FROM analytics.sessions s WHERE s.game_id = e.game_id AND s.session_id = e.session_id) FROM analytics.events e WHERE game_id = $1 GROUP BY game_id, session_id ORDER BY 1";
+    let found: Vec<(String, i64, i64, i64)> = sqlx::query_as(count)
+        .bind(game)
+        .fetch_all(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(
+        found,
+        [("s".to_owned(), 7, 7, 7), ("s2".to_owned(), 2, 2, 2)]
+    );
+
+    // Without numbers, or without a session to compare with, every event counts.
+    let plain = json!({"game_id": game, "player_id": "p", "events": [
+        {"event_type": "plain", "session_id": "s"}, {"event_type": "plain", "seq": 1}]});
+    send(plain.clone()).await;
+    send(plain).await;
+    let sql = "SELECT count(*), (SELECT sum(events)::bigint FROM analytics.sessions WHERE game_id = $1) FROM analytics.events WHERE game_id = $1";
+    let all: (i64, i64) = sqlx::query_as(sql)
+        .bind(game)
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(all, (13, 13));
+
+    let (status, _) = send(batch("s", 0..=0)).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "numbers start at 1");
+}
+
 /// The other tests start with an empty database, so they cannot see a migration
 /// that loses or refuses the data of an older version.
 #[tokio::test]

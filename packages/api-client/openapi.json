@@ -814,7 +814,7 @@
     "schemas": {
       "Accepted": {
         "type": "object",
-        "description": "The `data` of an accepted batch, for the API spec.",
+        "description": "The `data` of an accepted batch, for the API spec. Counts events that were\nstored before too: the game can forget all of them.",
         "required": [
           "accepted"
         ],
@@ -938,6 +938,15 @@
           },
           "player_id": {
             "type": "string"
+          },
+          "seq": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The number of the event in its session: 1 or more, and rising. A number\nthat is not above the last one was stored before, so it is skipped.",
+            "minimum": 1
           },
           "session_id": {
             "type": "string"

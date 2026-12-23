@@ -63,6 +63,11 @@ pub struct Event {
     pub player_id: String,
     #[serde(default)]
     pub event_type: String,
+    /// The number of the event in its session: 1 or more, and rising. A number
+    /// that is not above the last one was stored before, so it is skipped.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[schema(minimum = 1)]
+    pub seq: Option<i32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub params: Option<Value>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -106,6 +111,7 @@ impl Event {
             && opt(&self.app_version, 32)
             && opt(&self.os_version, 64)
             && opt(&self.country, 8)
+            && self.seq.is_none_or(|seq| seq > 0)
             && self.params.as_ref().is_none_or(|params| no_nul(params) && json_size(params) <= MAX_PARAMS_BYTES)
             // A browser drops these from an address, so the dashboard could not open them.
             && self.event_type != "."

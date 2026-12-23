@@ -77,7 +77,8 @@ fn too_much_data(wait: u64) -> Response {
     ([(header::RETRY_AFTER, wait.to_string())], TOO_MUCH_DATA).into_response()
 }
 
-/// The `data` of an accepted batch, for the API spec.
+/// The `data` of an accepted batch, for the API spec. Counts events that were
+/// stored before too: the game can forget all of them.
 #[derive(utoipa::ToSchema)]
 pub struct Accepted {
     pub accepted: usize,
@@ -213,16 +214,17 @@ pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Re
             return ApiError::failed("failed to register game").into_response();
         }
     }
-    if let Err(err) = state
+    match state
         .store
         .insert_events(&batch.game_id, &batch.events)
         .await
     {
-        tracing::error!(err = %format!("{err:#}"), game_id = %batch.game_id, "failed to store events");
-        return ApiError::failed("failed to store events").into_response();
+        Ok(new) => state.metrics.note_events(new),
+        Err(err) => {
+            tracing::error!(err = %format!("{err:#}"), game_id = %batch.game_id, "failed to store events");
+            return ApiError::failed("failed to store events").into_response();
+        }
     }
-
-    state.metrics.note_events(accepted);
 
     (
         StatusCode::OK,
@@ -327,6 +329,7 @@ mod tests {
                 session_id: String::new(),
                 player_id: String::new(),
                 event_type: "level_up".to_owned(),
+                seq: None,
                 params: None,
                 platform: None,
                 app_version: None,
@@ -366,6 +369,7 @@ mod tests {
                 session_id: "ev-sess".to_owned(),
                 player_id: "ev-player".to_owned(),
                 event_type: "xp".to_owned(),
+                seq: None,
                 params: None,
                 platform: Some("android".to_owned()),
                 app_version: Some("9.9".to_owned()),
@@ -407,6 +411,7 @@ mod tests {
                     session_id: String::new(),
                     player_id: String::new(),
                     event_type: "a".to_owned(),
+                    seq: None,
                     params: None,
                     platform: None,
                     app_version: None,
@@ -419,6 +424,7 @@ mod tests {
                     session_id: String::new(),
                     player_id: String::new(),
                     event_type: "b".to_owned(),
+                    seq: None,
                     params: None,
                     platform: None,
                     app_version: None,

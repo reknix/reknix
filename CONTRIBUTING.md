@@ -34,8 +34,7 @@ On every pull request GitHub checks all of this, with the database tests. It als
 tests the Godot add-on (on Godot 4.4, and against a real server), the dashboard in a
 browser, and the Docker install (`tests/docker.sh`).
 
-A change in `sdks/core` or `sdks/c` also tests both on Linux, Windows and macOS. If
-GitHub has no free Mac, it cancels the macOS job: run it again later.
+A change in `sdks/core` or `sdks/c` also tests both on Linux and Windows, not on macOS.
 
 ## Releases
 

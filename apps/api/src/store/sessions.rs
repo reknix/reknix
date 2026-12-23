@@ -37,6 +37,25 @@ pub(super) struct Session<'a> {
     pub events: i32,
     pub platform: &'a str,
     pub app_version: &'a str,
+    /// The highest event number, or 0 without numbers.
+    pub last_seq: i32,
+}
+
+/// When an event took place, if it counts for a session: it needs a session or
+/// a player, and a clock that is not far off.
+fn time_in_session(event: &Event, now: OffsetDateTime) -> Option<OffsetDateTime> {
+    let at = event.timestamp.unwrap_or(now).to_offset(UtcOffset::UTC);
+    let somebody = !event.session_id.is_empty() || !event.player_id.is_empty();
+    (somebody && at >= now - OLDEST && at <= now + NEWEST).then_some(at)
+}
+
+/// The number of an event in its session, or 0 when there is none to compare
+/// it with. Such an event is always new.
+pub(super) fn seq(event: &Event, now: OffsetDateTime) -> i32 {
+    if event.session_id.is_empty() || time_in_session(event, now).is_none() {
+        return 0;
+    }
+    event.seq.unwrap_or(0)
 }
 
 /// Groups events by session. A client without sessions gets one per player and
@@ -44,11 +63,9 @@ pub(super) struct Session<'a> {
 pub(super) fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, Session<'_>> {
     let mut sessions = BTreeMap::new();
     for event in events {
-        let at = event.timestamp.unwrap_or(now).to_offset(UtcOffset::UTC);
-        let nobody = event.session_id.is_empty() && event.player_id.is_empty();
-        if nobody || at < now - OLDEST || at > now + NEWEST {
+        let Some(at) = time_in_session(event, now) else {
             continue;
-        }
+        };
         let id = if event.session_id.is_empty() {
             format!("day:{}:{}", event.player_id, at.date())
         } else {
@@ -61,6 +78,7 @@ pub(super) fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, S
             events: 0,
             platform: "",
             app_version: "",
+            last_seq: 0,
         });
         // The first events of a session may come before the game knows its player.
         fill(&mut session.player_id, &event.player_id);
@@ -75,6 +93,7 @@ pub(super) fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, S
         session.started_at = session.started_at.min(at);
         session.ended_at = session.ended_at.max(at);
         session.events += 1;
+        session.last_seq = session.last_seq.max(seq(event, now));
     }
     sessions
 }
@@ -164,6 +183,25 @@ mod tests {
             ),
             (1, "p", 2)
         );
+    }
+
+    #[test]
+    fn only_events_of_a_session_have_a_number() {
+        let at = "2026-12-23T11:00:00Z";
+        let mut events = events(&[
+            ("s", "p", at),
+            ("s", "p", at),
+            ("", "p", at),
+            ("s", "p", "1970-01-01T00:00:00Z"),
+        ]);
+        for (event, number) in events.iter_mut().zip([7, 5, 8, 9]) {
+            event.seq = Some(number);
+        }
+        let numbers: Vec<_> = events.iter().map(|event| seq(event, NOW)).collect();
+        assert_eq!(numbers, [7, 5, 0, 0]);
+        let sessions = group(&events, NOW);
+        assert_eq!(sessions["s"].last_seq, 7);
+        assert_eq!(sessions["day:p:2026-12-23"].last_seq, 0);
     }
 
     #[test]
