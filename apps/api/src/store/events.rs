@@ -1,8 +1,10 @@
 //! Raw events: storing them, the newest ones, and the retention sweep.
 
+use futures_util::TryStreamExt;
+use serde::Serialize;
 use serde_json::Value;
 use sqlx::types::Json;
-use sqlx::{FromRow, query, query_as};
+use sqlx::{AssertSqlSafe, FromRow, query, query_as, query_scalar};
 use time::OffsetDateTime;
 
 use super::{AnalyticsStore, sessions};
@@ -48,7 +50,24 @@ SET started_at = LEAST(s.started_at, EXCLUDED.started_at),
     app_version = COALESCE(NULLIF(s.app_version, ''), EXCLUDED.app_version)";
 
 const LATEST_EVENTS_SQL: &str = "SELECT game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE game_id = $1 ORDER BY created_at DESC LIMIT $2";
-const OLD_EVENTS_SQL: &str = "SELECT game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE created_at < $1 ORDER BY created_at ASC LIMIT $2";
+/// The oldest events, at most $2 of them and $3 bytes of params, but at least one.
+const OLD_EVENTS_SQL: &str = "
+SELECT id, game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at
+FROM (
+    SELECT *, ROW_NUMBER() OVER oldest AS place, SUM(octet_length(params::text)) OVER oldest AS bytes
+    FROM (SELECT * FROM analytics.events WHERE created_at < $1 ORDER BY created_at, id LIMIT $2) old
+    WINDOW oldest AS (ORDER BY created_at, id)
+) old WHERE place = 1 OR bytes <= $3 ORDER BY created_at, id";
+/// The range lets PostgreSQL skip the other months.
+const DELETE_EVENTS_SQL: &str = "
+DELETE FROM analytics.events e USING UNNEST($1::bigint[], $2::timestamptz[]) AS old(id, created_at)
+WHERE e.id = old.id AND e.created_at = old.created_at AND e.created_at BETWEEN $3 AND $4";
+/// The months that ended before $1. The names come from `create_event_partition()`.
+const EXPIRED_MONTHS_SQL: &str = r"
+SELECT c.relname::text FROM pg_inherits i JOIN pg_class c ON c.oid = i.inhrelid
+WHERE i.inhparent = 'analytics.events'::regclass AND CASE WHEN c.relname ~ '^events_\d{4}_\d{2}$'
+    THEN (to_date(substr(c.relname, 8), 'YYYY_MM') + interval '1 month') AT TIME ZONE 'UTC' <= $1 ELSE false END
+ORDER BY 1";
 const DELETE_EVENTS_BEFORE_SQL: &str = "DELETE FROM analytics.events WHERE created_at < $1";
 
 #[derive(Debug, FromRow)]
@@ -63,6 +82,38 @@ struct EventRow {
     os_version: String,
     country: String,
     created_at: OffsetDateTime,
+}
+
+#[derive(FromRow)]
+struct OldEventRow {
+    id: i64,
+    #[sqlx(flatten)]
+    event: EventRow,
+}
+
+/// One line of the archive. The id tells apart events that look the same, and
+/// finds a line that was archived twice.
+#[derive(Serialize)]
+struct ArchivedEvent {
+    id: i64,
+    #[serde(flatten)]
+    event: Event,
+}
+
+/// Old events, ready for the archive.
+#[derive(Debug, Default)]
+pub struct OldEvents {
+    ids: Vec<i64>,
+    times: Vec<OffsetDateTime>,
+    /// One JSON object per line.
+    pub jsonl: Vec<u8>,
+}
+
+impl OldEvents {
+    /// The id of the first event, and the time and id of the last one.
+    pub fn span(&self) -> Option<(i64, OffsetDateTime, i64)> {
+        Some((*self.ids.first()?, *self.times.last()?, *self.ids.last()?))
+    }
 }
 
 impl From<EventRow> for Event {
@@ -135,26 +186,95 @@ impl AnalyticsStore {
 
     /// The most recent events of a game, newest first.
     pub async fn get_latest_events(&self, game_id: &str, limit: i64) -> sqlx::Result<Vec<Event>> {
+        let mut tx = self.reader().await?;
         let rows: Vec<EventRow> = query_as(LATEST_EVENTS_SQL)
             .bind(game_id)
             .bind(limit)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?;
         Ok(rows.into_iter().map(Event::from).collect())
     }
 
-    /// The oldest events before `before`, oldest first (for the archive).
+    /// The oldest events before `before`, at most `rows` of them and about
+    /// `bytes` in size. Each one becomes text at once, because parsed params can
+    /// take many times their size.
     pub async fn get_old_events(
         &self,
         before: OffsetDateTime,
-        limit: i64,
-    ) -> sqlx::Result<Vec<Event>> {
-        let rows: Vec<EventRow> = query_as(OLD_EVENTS_SQL)
+        rows: i64,
+        bytes: i64,
+    ) -> anyhow::Result<OldEvents> {
+        let mut old = OldEvents::default();
+        let mut found = query_as::<_, OldEventRow>(OLD_EVENTS_SQL)
             .bind(before)
-            .bind(limit)
+            .bind(rows)
+            .bind(bytes)
+            .fetch(&self.pool);
+        while let Some(OldEventRow { id, event }) = found.try_next().await? {
+            old.ids.push(id);
+            old.times.push(event.created_at);
+            let event = event.into();
+            serde_json::to_writer(&mut old.jsonl, &ArchivedEvent { id, event })?;
+            old.jsonl.push(b'\n');
+        }
+        Ok(old)
+    }
+
+    /// Deletes exactly these events. Others may have arrived since they were
+    /// read, also with the same time.
+    pub async fn delete_events(&self, old: &OldEvents) -> sqlx::Result<u64> {
+        let (Some(first), Some(last)) = (old.times.first(), old.times.last()) else {
+            return Ok(0);
+        };
+        let deleted = query(DELETE_EVENTS_SQL)
+            .bind(&old.ids)
+            .bind(&old.times)
+            .bind(first)
+            .bind(last)
+            .execute(&self.pool)
+            .await?;
+        Ok(deleted.rows_affected())
+    }
+
+    /// Drops the partitions of months that ended before `before`, which is much
+    /// cheaper than deleting their rows. With `only_empty`, a month that still
+    /// has events stays.
+    pub async fn drop_months_before(
+        &self,
+        before: OffsetDateTime,
+        only_empty: bool,
+    ) -> sqlx::Result<usize> {
+        let months: Vec<String> = query_scalar(EXPIRED_MONTHS_SQL)
+            .bind(before)
             .fetch_all(&self.pool)
             .await?;
-        Ok(rows.into_iter().map(Event::from).collect())
+        let mut dropped = 0;
+        for month in months {
+            let mut tx = self.pool.begin().await?;
+            // Games wait while this waits, for example for a backup. Rather try
+            // again at the next run.
+            query("SET LOCAL lock_timeout = '2s'")
+                .execute(&mut *tx)
+                .await?;
+            query("LOCK TABLE ONLY analytics.events IN ACCESS EXCLUSIVE MODE")
+                .execute(&mut *tx)
+                .await?;
+            // The name has only the characters that EXPIRED_MONTHS_SQL allows.
+            let in_use = format!("SELECT EXISTS (SELECT FROM analytics.{month})");
+            if only_empty
+                && query_scalar(AssertSqlSafe(in_use))
+                    .fetch_one(&mut *tx)
+                    .await?
+            {
+                continue;
+            }
+            query(AssertSqlSafe(format!("DROP TABLE analytics.{month}")))
+                .execute(&mut *tx)
+                .await?;
+            tx.commit().await?;
+            dropped += 1;
+        }
+        Ok(dropped)
     }
 
     /// Deletes every event created strictly before `before`.

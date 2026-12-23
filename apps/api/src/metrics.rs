@@ -46,7 +46,13 @@ impl Metrics {
     }
 
     /// Records an HTTP request against a route template.
+    /// A client can invent any method, and every new label stays in memory, so
+    /// unknown ones share one.
     pub fn note_request(&self, method: &str, route: &str, status: u16) {
+        let method = match method {
+            "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS" => method,
+            _ => "other",
+        };
         self.http_reqs
             .with_label_values(&[method, route, &status.to_string()])
             .inc();

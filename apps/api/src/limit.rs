@@ -8,21 +8,26 @@ use std::time::{Duration, Instant};
 
 use dashmap::DashMap;
 
-const MINUTE: Duration = Duration::from_secs(60);
+pub const MINUTE: Duration = Duration::from_secs(60);
+pub const HOUR: Duration = Duration::from_secs(60 * 60);
+pub const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// One allowance per key. It holds up to a minute's worth and refills steadily.
+/// One allowance per key. It holds what a whole period allows and refills
+/// steadily.
 #[derive(Debug)]
 pub struct Limiter<K: Eq + Hash> {
-    per_minute: f64,
+    amount: f64,
+    period: Duration,
     left: DashMap<K, (f64, Instant)>,
     swept: Mutex<Instant>,
 }
 
 impl<K: Eq + Hash> Limiter<K> {
-    /// `per_minute` = 0 turns the limit off.
-    pub fn new(per_minute: u32) -> Self {
+    /// An `amount` of 0 turns the limit off.
+    pub fn new(amount: f64, period: Duration) -> Self {
         Self {
-            per_minute: per_minute.into(),
+            amount,
+            period,
             left: DashMap::new(),
             swept: Mutex::new(Instant::now()),
         }
@@ -31,32 +36,33 @@ impl<K: Eq + Hash> Limiter<K> {
     /// Takes `cost` from the allowance of `key`, or returns how many seconds to
     /// wait until it fits.
     pub fn take(&self, key: K, cost: f64, now: Instant) -> Result<(), u64> {
-        if self.per_minute == 0.0 {
+        if self.amount == 0.0 {
             return Ok(());
         }
         self.sweep(now);
-        let cost = cost.min(self.per_minute);
-        let mut entry = self.left.entry(key).or_insert((self.per_minute, now));
+        let cost = cost.min(self.amount);
+        let period = self.period.as_secs_f64();
+        let mut entry = self.left.entry(key).or_insert((self.amount, now));
         let (left, seen) = *entry;
-        let refill = now.saturating_duration_since(seen).as_secs_f64() / 60.0 * self.per_minute;
-        let left = (left + refill).min(self.per_minute);
+        let refill = now.saturating_duration_since(seen).as_secs_f64() / period * self.amount;
+        let left = (left + refill).min(self.amount);
         if left >= cost {
             *entry = (left - cost, now);
             return Ok(());
         }
         *entry = (left, now);
-        Err(((cost - left) / self.per_minute * 60.0).ceil() as u64)
+        Err(((cost - left) / self.amount * period).ceil() as u64)
     }
 
-    /// An allowance is full again after a minute, the same as one never used.
+    /// An allowance is full again after a period, the same as one never used.
     fn sweep(&self, now: Instant) {
         let Ok(mut swept) = self.swept.try_lock() else {
             return;
         };
-        if now.saturating_duration_since(*swept) >= MINUTE {
+        if now.saturating_duration_since(*swept) >= self.period {
             *swept = now;
             self.left
-                .retain(|_, (_, seen)| now.saturating_duration_since(*seen) < MINUTE);
+                .retain(|_, (_, seen)| now.saturating_duration_since(*seen) < self.period);
         }
     }
 }
@@ -78,7 +84,7 @@ mod tests {
 
     #[test]
     fn a_minute_of_allowance_then_wait_then_refill() {
-        let limiter = Limiter::new(60);
+        let limiter = Limiter::new(60.0, MINUTE);
         let start = Instant::now();
         assert_eq!(limiter.take("a", 60.0, start), Ok(()));
         assert_eq!(limiter.take("a", 10.0, start), Err(10));
@@ -94,7 +100,7 @@ mod tests {
 
     #[test]
     fn a_request_larger_than_the_limit_passes_when_the_allowance_is_full() {
-        let limiter = Limiter::new(10);
+        let limiter = Limiter::new(10.0, MINUTE);
         let start = Instant::now();
         assert_eq!(limiter.take(1, 500.0, start), Ok(()));
         assert!(limiter.take(1, 500.0, start).is_err());
@@ -102,8 +108,17 @@ mod tests {
     }
 
     #[test]
+    fn a_longer_period_refills_more_slowly() {
+        let limiter = Limiter::new(24.0, DAY);
+        let start = Instant::now();
+        assert_eq!(limiter.take(1, 24.0, start), Ok(()));
+        assert_eq!(limiter.take(1, 2.0, start + HOUR), Err(3600));
+        assert_eq!(limiter.take(1, 2.0, start + 2 * HOUR), Ok(()));
+    }
+
+    #[test]
     fn zero_turns_it_off() {
-        let limiter = Limiter::new(0);
+        let limiter = Limiter::new(0.0, MINUTE);
         for _ in 0..100 {
             assert_eq!(limiter.take(1, 1e9, Instant::now()), Ok(()));
         }
@@ -111,7 +126,7 @@ mod tests {
 
     #[test]
     fn idle_entries_are_forgotten() {
-        let limiter = Limiter::new(10);
+        let limiter = Limiter::new(10.0, MINUTE);
         let start = Instant::now();
         for i in 0..1000 {
             limiter.take(i, 1.0, start).unwrap();

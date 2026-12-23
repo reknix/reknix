@@ -71,11 +71,16 @@ fn metrics_render_contains_ingested_total() {
     assert!(text.contains("analytics_events_ingested_total"));
 }
 
-// NOTE (config env test deliberately omitted): the parallel Go port's contract
-// wants us to verify `Config::from_env` by setting `PORT`/`DATABASE_URL`,
-// reading them back, then restoring the previous values. In edition 2024
-// `std::env::set_var`/`remove_var` are `unsafe` (RFC 3548) and this crate
-// forbids `unsafe_code` (a `forbid` lint applies to integration tests too), so
-// that test cannot live in this tree without weakening the lint. `from_env`
-// thus gets no env-dependent coverage here; its `env_*` fallback parsing is
-// the naturally side-effect-free path and is the least flaky to cover later.
+/// Anyone can send any method, so invented ones must not each take memory.
+#[test]
+fn invented_methods_share_one_metric() {
+    let metrics = Metrics::new();
+    metrics.note_request("GET", "/health", 200);
+    for i in 0..100 {
+        metrics.note_request(&format!("FAKE{i}"), "/health", 405);
+    }
+    let text = metrics.render();
+    assert!(!text.contains("FAKE"));
+    assert!(text.contains(r#"{method="other",route="/health",status="405"} 100"#));
+    assert!(text.contains(r#"{method="GET",route="/health",status="200"} 1"#));
+}

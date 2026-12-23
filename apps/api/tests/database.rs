@@ -2,16 +2,19 @@
 //! `cargo test` skips them; CI runs them with `-- --include-ignored`.
 //! Use a throwaway database: the tests write to it.
 
-use std::sync::Arc;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use http_body_util::BodyExt;
+use reknix::archive::{Archive, NullArchive};
 use reknix::config::Config;
 use reknix::handler::{AppState, Limits, router};
 use reknix::metrics::Metrics;
 use reknix::store::AnalyticsStore;
-use reknix::worker::Leader;
+use reknix::worker::{Leader, Worker};
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use time::format_description::well_known::Rfc3339;
@@ -243,7 +246,19 @@ async fn event_pages_show_types_days_and_params() {
     .await;
     assert_eq!(
         types["data"],
-        json!([{"event_type": "end", "count": 3}, {"event_type": "start", "count": 3}])
+        json!([{"event_type": "end", "count": 4}, {"event_type": "start", "count": 3}]),
+        "a time far ahead counts as now"
+    );
+    let (_, latest) = call(
+        &app,
+        get("/api/v1/games/t-events/events?limit=1", "Bearer read"),
+    )
+    .await;
+    assert!(
+        !latest["data"][0]["timestamp"]
+            .as_str()
+            .unwrap()
+            .starts_with("2099")
     );
 
     let (_, body) = call(
@@ -255,7 +270,7 @@ async fn event_pages_show_types_days_and_params() {
     )
     .await;
     let detail = &body["data"];
-    assert_eq!(detail["sampled"], 3);
+    assert_eq!(detail["sampled"], 4);
     assert_eq!(
         detail["daily"]
             .as_array()
@@ -263,7 +278,7 @@ async fn event_pages_show_types_days_and_params() {
             .iter()
             .map(|day| day["count"].as_i64().unwrap())
             .sum::<i64>(),
-        3
+        4
     );
     assert_eq!(detail["params"][0]["numbers"]["max"], 2.0);
     assert_eq!(
@@ -479,13 +494,62 @@ async fn too_much_data_gets_a_429_with_the_time_to_wait() {
         StatusCode::OK
     );
 
-    let res = app.clone().oneshot(get("/metrics", "")).await.unwrap();
+    let (status, _) = call(&app, get("/metrics", "")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let res = app
+        .clone()
+        .oneshot(get("/metrics", "Bearer read"))
+        .await
+        .unwrap();
     let text =
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(
         text.contains(r#"method="POST",route="/api/v1/events",status="429"} 2"#),
         "{text}"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn short_events_and_new_games_have_a_price() {
+    let batch = |game: &str, count: usize| {
+        let events = vec![json!({"event_type": "a"}); count];
+        post(json!({"game_id": game, "events": events}), "write")
+    };
+    let (app, store) = app_with("read", |cfg| cfg.limits.game_mb_per_day = 1).await;
+    store.ensure_game("t-day").await.unwrap();
+    // 100 events count as 50 KB, however short they are.
+    for _ in 0..20 {
+        assert_eq!(call(&app, batch("t-day", 100)).await.0, StatusCode::OK);
+    }
+    assert_eq!(
+        call(&app, batch("t-day", 100)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // API_KEY adds a few games, not thousands. Games that exist are not affected.
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    for i in 0..20 {
+        let game = format!("t-new-{run}-{i}");
+        assert_eq!(call(&app, batch(&game, 1)).await.0, StatusCode::OK);
+    }
+    let one_more = format!("t-new-{run}-20");
+    assert_eq!(
+        call(&app, batch(&one_more, 1)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let old = format!("t-new-{run}-0");
+    assert_eq!(call(&app, batch(&old, 1)).await.0, StatusCode::OK);
+    let (restarted, _) = self::app("read").await;
+    assert_eq!(call(&restarted, batch(&old, 1)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn an_answer_carries_its_request_id() {
+    let (app, _) = app("read").await;
+    let res = app.oneshot(post(one_event("t-id"), "write")).await.unwrap();
+    assert!(res.headers().contains_key("x-request-id"));
 }
 
 #[tokio::test]
@@ -507,7 +571,6 @@ async fn events_the_database_cannot_store_are_refused_as_a_client_error() {
         json!({"event_type": "a", "country": "too long to fit"}),
         json!({"event_type": ".."}),
         json!({"event_type": "a", "params": {"text": "x".repeat(9000)}}),
-        json!({"event_type": "a", "timestamp": "9999-12-31T23:59:59-23:59"}),
         json!({"event_type": "a", "timestamp": "0000-01-01T00:00:00Z"}),
     ] {
         let body = json!({"game_id": "t-limits", "events": [event]});
@@ -541,13 +604,14 @@ async fn only_one_instance_leads_and_the_next_takes_over() {
 #[tokio::test]
 #[ignore = "needs TEST_DATABASE_URL"]
 async fn a_month_with_rows_in_the_default_partition_still_gets_its_own() {
-    let (app, store) = app("read").await;
-    let body = json!({"game_id": "t-months", "events": [
-        {"event_type": "late", "timestamp": "2031-05-31T23:59:59Z"},
-        {"event_type": "next_month", "timestamp": "2031-06-01T00:00:00Z"}]});
-    assert_eq!(call(&app, post(body, "write")).await.0, StatusCode::OK);
-
-    let mut db = PgConnection::connect(&dsn()).await.unwrap();
+    let (_, store) = app("read").await;
+    let mut db = fresh("t-months").await;
+    // Older versions stored such events. Now the server's time replaces theirs.
+    store.ensure_game("t-months").await.unwrap();
+    sqlx::query("INSERT INTO analytics.events (game_id, event_type, created_at) VALUES ('t-months', 'late', '2031-05-31T23:59:59Z'), ('t-months', 'next_month', '2031-06-01T00:00:00Z')")
+        .execute(&mut db)
+        .await
+        .unwrap();
     for _ in 0..2 {
         sqlx::query("SELECT analytics.create_event_partition('2031-05-10')")
             .execute(&mut db)
@@ -567,4 +631,178 @@ async fn a_month_with_rows_in_the_default_partition_still_gets_its_own() {
     assert_eq!((moved, left), (1, 1));
 
     store.ensure_partitions().await.unwrap();
+}
+
+/// Keeps the files in memory. It can fail, and a late event can arrive while
+/// the first file is on its way.
+#[derive(Default)]
+struct Files {
+    fail: AtomicBool,
+    late: AtomicBool,
+    files: Mutex<Vec<(String, String)>>,
+}
+
+impl Archive for Files {
+    fn archive<'a>(
+        &'a self,
+        key: &'a str,
+        jsonl: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = anyhow::Result<()>> + Send + 'a>> {
+        Box::pin(async move {
+            anyhow::ensure!(!self.fail.load(Ordering::SeqCst), "no storage");
+            if self.late.swap(false, Ordering::SeqCst) {
+                old_events(1, "1900-01-05T00:00:00Z", 1).await;
+            }
+            let text = String::from_utf8(jsonl)?;
+            self.files.lock().unwrap().push((key.to_owned(), text));
+            Ok(())
+        })
+    }
+}
+
+/// Far older than anything the other tests write, so only these expire.
+async fn old_events(count: i32, at: &str, params: i32) {
+    let mut db = PgConnection::connect(&dsn()).await.unwrap();
+    sqlx::query("INSERT INTO analytics.events (game_id, event_type, params, created_at) SELECT 't-archive', 'old', jsonb_build_object('text', repeat('x', $3)), $2::text::timestamptz FROM generate_series(1, $1)")
+        .bind(count)
+        .bind(at)
+        .bind(params)
+        .execute(&mut db)
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn old_events_are_archived_once_and_only_then_deleted() {
+    let mut cfg = Config::from_env().unwrap().database;
+    cfg.dsn = dsn();
+    cfg.migration_dsn = None;
+    let store = Arc::new(AnalyticsStore::connect(&cfg).await.unwrap());
+    let mut db = fresh("t-archive").await;
+    store.ensure_game("t-archive").await.unwrap();
+    let left = "SELECT count(*), count(DISTINCT to_regclass('analytics.events_1900_01')) FROM analytics.events WHERE game_id = 't-archive'";
+    let month = "SELECT analytics.create_event_partition($1::text::date)";
+    let hundred_years = std::time::Duration::from_secs(36_500 * 24 * 60 * 60);
+    let worker = |archive: Arc<dyn Archive>| {
+        Worker::new(store.clone(), archive, hundred_years, hundred_years, &cfg).with_batch(10, 1500)
+    };
+
+    // More events with one time than fit in a batch, then some large ones.
+    sqlx::query(month)
+        .bind("1900-01-01")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    old_events(25, "1900-01-05T00:00:00Z", 1).await;
+    old_events(3, "1900-01-06T00:00:00Z", 1000).await;
+
+    let files = Arc::new(Files::default());
+    files.fail.store(true, Ordering::SeqCst);
+    worker(files.clone()).prune().await;
+    let found: (i64, i64) = sqlx::query_as(left).fetch_one(&mut db).await.unwrap();
+    assert_eq!(found, (28, 1), "a failed upload deletes nothing");
+
+    files.fail.store(false, Ordering::SeqCst);
+    files.late.store(true, Ordering::SeqCst);
+    worker(files.clone()).prune().await;
+    let found: (i64, i64) = sqlx::query_as(left).fetch_one(&mut db).await.unwrap();
+    assert_eq!(found, (0, 0));
+    let gone: bool = sqlx::query_scalar("SELECT to_regclass('analytics.events_1900_01') IS NULL")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert!(gone, "the empty month is dropped");
+
+    let files = std::mem::take(&mut *files.files.lock().unwrap());
+    let mut names: Vec<_> = files.iter().map(|(name, _)| name).collect();
+    names.sort();
+    names.dedup();
+    assert_eq!(names.len(), files.len(), "no file replaces another");
+    assert!(
+        files.len() >= 5,
+        "large events get smaller files: {names:?}"
+    );
+    let mut ids: Vec<i64> = files
+        .iter()
+        .flat_map(|(_, text)| text.lines())
+        .map(|line| {
+            let event: Value = serde_json::from_str(line).unwrap();
+            assert_eq!(event["game_id"], "t-archive");
+            event["id"].as_i64().unwrap()
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let lines: usize = files.iter().map(|(_, text)| text.lines().count()).sum();
+    assert_eq!((ids.len(), lines), (29, 29), "each event is there once");
+
+    // Without an archive: a whole month, and events outside of any month.
+    sqlx::query(month)
+        .bind("1901-02-01")
+        .execute(&mut db)
+        .await
+        .unwrap();
+    old_events(5, "1901-02-03T00:00:00Z", 1).await;
+    old_events(5, "1901-05-03T00:00:00Z", 1).await;
+    worker(Arc::new(NullArchive)).prune().await;
+    let (count, _): (i64, i64) = sqlx::query_as(left).fetch_one(&mut db).await.unwrap();
+    assert_eq!(count, 0);
+    let gone: bool = sqlx::query_scalar("SELECT to_regclass('analytics.events_1901_02') IS NULL")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert!(gone);
+}
+
+/// The other tests start with an empty database, so they cannot see a migration
+/// that loses or refuses the data of an older version.
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn an_older_database_keeps_its_data() {
+    let mut server = PgConnection::connect(&dsn()).await.unwrap();
+    let name = format!("reknix_upgrade_{}", uuid::Uuid::new_v4().simple());
+    let run = |sql: String| sqlx::raw_sql(sqlx::AssertSqlSafe(sql));
+    run(format!("CREATE DATABASE {name}"))
+        .execute(&mut server)
+        .await
+        .unwrap();
+    let mut cfg = Config::from_env().unwrap().database;
+    cfg.dsn = format!("{}/{name}", dsn().rsplit_once('/').unwrap().0);
+    cfg.migration_dsn = None;
+
+    let mut db = PgConnection::connect(&cfg.dsn).await.unwrap();
+    sqlx::migrate!("./migrations/unified")
+        .run_to(7, &mut db)
+        .await
+        .unwrap();
+    sqlx::raw_sql("
+        INSERT INTO games.game_registry (game_id) VALUES ('g');
+        INSERT INTO games.write_keys (key, game_id) VALUES ('game_old', 'g');
+        INSERT INTO analytics.players (game_id, player_id, first_seen, last_seen) VALUES ('g', 'p', now() - interval '40 days', now());
+        INSERT INTO analytics.events (game_id, session_id, player_id, event_type, platform, created_at) VALUES
+            ('g', 's', 'p', 'a', 'ios', now() - interval '10 minutes'), ('g', 's', '', 'b', '', now()),
+            ('g', '', 'q', 'a', '', now()), ('g', '', '', 'a', '', now()), ('g', 'x', 'p', 'a', '', '2099-01-01Z')")
+        .execute(&mut db)
+        .await
+        .unwrap();
+
+    let store = AnalyticsStore::connect(&cfg).await.unwrap();
+    store.ensure_partitions().await.unwrap();
+    assert_eq!(
+        store.game_of_key("game_old").await.unwrap().as_deref(),
+        Some("g")
+    );
+    let counts: (i64, i64, i64, i64) = sqlx::query_as("SELECT (SELECT count(*) FROM analytics.events), (SELECT count(*) FROM analytics.sessions), (SELECT events::bigint FROM analytics.sessions WHERE session_id = 's' AND player_id = 'p' AND platform = 'ios'), (SELECT (last_day - first_day)::bigint FROM analytics.players WHERE player_id = 'p')")
+        .fetch_one(&mut db)
+        .await
+        .unwrap();
+    assert_eq!(counts, (5, 2, 2, 40));
+
+    drop(store);
+    drop(db);
+    run(format!("DROP DATABASE {name} WITH (FORCE)"))
+        .execute(&mut server)
+        .await
+        .unwrap();
 }
