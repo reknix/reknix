@@ -958,10 +958,10 @@
           "numbers": {
             "oneOf": [
               {
-                "type": "null"
+                "$ref": "#/components/schemas/NumberSummary"
               },
               {
-                "$ref": "#/components/schemas/NumberSummary"
+                "type": "null"
               }
             ]
           },
