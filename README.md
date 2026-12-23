@@ -19,9 +19,10 @@ reknix gives you **your own** telemetry pipeline that runs on hardware you own:
   a language runtime) — drop it on a box and it runs.
 - **High-throughput ingest** built on PostgreSQL: one statement per batch,
   so you can throw a lot of events at it without it falling over.
-- Engine-agnostic: any client that can POST JSON can use it. The
-  [Godot add-on](sdks/godot/addons/reknix) is ready; Unity, Unreal and Bevy are
-  planned.
+- Engine-agnostic: any client that can POST JSON can use it. There is a
+  [Godot add-on](sdks/godot/addons/reknix). Rust games can use the
+  [core crate](sdks/core), and other engines the [C library](sdks/c); there are
+  no add-ons for Unity, Unreal or Bevy yet.
 - **Open source under AGPL**, so self-hosting is always free and you're never
   locked in.
 
@@ -151,6 +152,8 @@ apps/api/           Rust server: ingest, stats, worker, OpenAPI contract
 apps/web/           SvelteKit dashboard
 packages/api-client Typed TypeScript client generated from the OpenAPI spec
 sdks/godot/         Godot add-on and its tests
+sdks/core/          Rust client without I/O, for any engine
+sdks/c/             The same client as a C library
 docs/               Architecture and decisions
 ```
 

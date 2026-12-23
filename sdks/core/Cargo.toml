@@ -1,0 +1,16 @@
+[package]
+name = "reknix-core"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.70"
+license = "MIT"
+description = "Engine-neutral reknix game analytics client. No I/O: the game brings time, random bytes, HTTP and storage."
+repository = "https://github.com/reknix/reknix"
+
+[dependencies]
+
+[dev-dependencies]
+serde_json = "1"
+
+# Keeps this crate out of any other workspace.
+[workspace]
