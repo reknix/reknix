@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { number } from "$lib/format";
+  import { number } from "#lib/format.ts";
 
   type Row = { name: string; value: number; href?: string; current?: boolean };
   let { label, rows }: { label: string; rows: Row[] } = $props();
@@ -10,7 +10,7 @@
 <table aria-label={label}>
   <tbody>
     {#each rows as { name, value, href, current } (name)}
-      <tr class:current>
+      <tr class={{ current }}>
         <th scope="row">
           {#if href}
             <a {href} aria-current={current ? "true" : undefined}>{name || "(empty)"}</a>

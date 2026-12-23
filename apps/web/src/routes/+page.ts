@@ -1,5 +1,5 @@
-import { readFilter } from "$lib/filter";
-import { api } from "$lib/session";
+import { readFilter } from "#lib/filter.ts";
+import { api } from "#lib/session.ts";
 import type { PageLoad } from "./$types";
 
 export const load: PageLoad = async ({ fetch, parent, url }) => {

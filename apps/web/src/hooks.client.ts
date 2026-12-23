@@ -1,6 +1,6 @@
-import type { HandleClientError } from "@sveltejs/kit";
+import type { HandleClientError } from "@sveltejs/kit/hooks";
 
 // Shows what the server said instead of "Internal Error".
-export const handleError: HandleClientError = ({ error, message }) => ({
-  message: error instanceof Error ? error.message : message,
-});
+export const handleError: HandleClientError = ({ kind, error }) => {
+  if (kind === "unknown" && error instanceof Error) return { message: error.message };
+};

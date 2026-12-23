@@ -1,5 +1,5 @@
 import { ApiError, type Game } from "@reknix/api-client";
-import { api, isSignedIn, signOut } from "$lib/session";
+import { api, isSignedIn, signOut } from "#lib/session.ts";
 import type { LayoutLoad } from "./$types";
 
 // Plain files: the Rust server embeds and serves them.

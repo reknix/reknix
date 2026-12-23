@@ -12,7 +12,7 @@
 </script>
 
 <script lang="ts">
-  import { number, ticks } from "$lib/format";
+  import { number, ticks } from "#lib/format.ts";
 
   type Props = {
     label: string;
@@ -72,7 +72,7 @@
 
 <div class="chart">
   {#each axis as tick (tick)}
-    <div class="tick" class:zero={tick === 0} style:bottom="{(tick / top) * 100}%"><span>{format(tick)}</span></div>
+    <div class={["tick", { zero: tick === 0 }]} style:bottom="{(tick / top) * 100}%"><span>{format(tick)}</span></div>
   {/each}
 
   <!-- One stop for the keyboard: the arrow keys move between columns. -->
@@ -93,7 +93,7 @@
     onkeydown={press}
   >
     {#each columns as column, i (i)}
-      <div class="column" class:active={i === active}>
+      <div class={["column", { active: i === active }]}>
         {#each column.values as value, s (s)}
           {#if value > 0}
             <div class="bar" style:height="{(value / top) * 100}%" style:background={series[s].color}></div>
