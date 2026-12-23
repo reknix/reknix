@@ -1,0 +1,42 @@
+name: Benchmark
+
+# Started by hand. It compares two versions and never fails on the numbers:
+# shared runners are too noisy for that.
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: Git ref to compare with
+        default: v0.2.0
+        required: true
+      head:
+        description: Git ref to measure
+        default: main
+        required: true
+  push:
+    branches: [ci/benchmark]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      K6: "2.4.0"
+      BASE: ${{ inputs.base || 'v0.2.0' }}
+      HEAD: ${{ inputs.head || 'main' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Install k6
+        run: |
+          cd "$RUNNER_TEMP"
+          curl -fsSLO "https://github.com/grafana/k6/releases/download/v$K6/k6-v$K6-linux-amd64.tar.gz"
+          echo "5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87  k6-v$K6-linux-amd64.tar.gz" | sha256sum -c
+          tar -xzf "k6-v$K6-linux-amd64.tar.gz"
+          echo "$RUNNER_TEMP/k6-v$K6-linux-amd64" >> "$GITHUB_PATH"
+      - name: Measure
+        run: ./.github/scripts/bench.sh "$BASE" "$HEAD"
