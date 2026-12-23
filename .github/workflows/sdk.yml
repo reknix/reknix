@@ -1,0 +1,86 @@
+name: SDK
+
+# The Rust core and the C library, on each system. Separate from CI because a
+# release publishes only the server.
+on:
+  push:
+    branches: [main]
+    paths: &paths
+      - sdks/core/**
+      - sdks/c/**
+      - .github/workflows/sdk.yml
+  pull_request:
+    paths: *paths
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sdk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: sdk (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The system libraries a program needs next to the static library. To list them:
+          # cargo rustc --release --crate-type staticlib -- --print native-static-libs
+          - { os: ubuntu-latest, libs: "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" }
+          # Not macOS for now: GitHub often has no free Mac and cancels the job.
+          # To bring it back: { os: macos-latest, libs: "-lSystem -lc -lm" }
+          - { os: windows-latest, libs: "kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib /defaultlib:msvcrt" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      LIBS: ${{ matrix.libs }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Format and lint the SDK crates
+        if: runner.os == 'Linux'
+        run: |
+          for crate in core c; do
+            cargo fmt --check --manifest-path sdks/$crate/Cargo.toml
+            cargo clippy --locked --all-targets --manifest-path sdks/$crate/Cargo.toml -- -D warnings
+          done
+      - name: SDK tests
+        run: |
+          cargo test --locked --manifest-path sdks/core/Cargo.toml
+          cargo test --locked --manifest-path sdks/c/Cargo.toml
+      - name: Build the C library
+        run: cargo build --locked --release --manifest-path sdks/c/Cargo.toml
+      - name: C programs, with the static and the shared library
+        if: runner.os != 'Windows'
+        run: |
+          inc=$PWD/sdks/c lib=$PWD/sdks/c/target/release
+          for src in "$inc/examples/minimal.c" "$inc/tests/header.c"; do
+            [ -f "$src" ] || continue
+            cd "$RUNNER_TEMP"
+            # shellcheck disable=SC2086 # $LIBS is a list
+            cc -std=c11 -Wall -Wextra -Werror -I "$inc" "$src" "$lib/libreknix.a" $LIBS -o with-static
+            ./with-static
+            cc -std=c11 -Wall -Wextra -Werror -I "$inc" "$src" -L "$lib" -lreknix -o with-shared
+            LD_LIBRARY_PATH=$lib DYLD_LIBRARY_PATH=$lib ./with-shared
+          done
+      - name: C programs, with the static library and the DLL (MSVC)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
+          & "$vs\Common7\Tools\Launch-VsDevShell.ps1" -Arch amd64 -HostArch amd64 -SkipAutomaticLocation
+          $inc = "$PWD\sdks\c"
+          $lib = "$inc\target\release"
+          $sources = "$inc\examples\minimal.c", "$inc\tests\header.c" | Where-Object { Test-Path $_ }
+          Copy-Item "$lib\reknix.dll" $env:RUNNER_TEMP
+          Set-Location $env:RUNNER_TEMP
+          foreach ($source in $sources) {
+            foreach ($link in "$lib\reknix.lib $env:LIBS", "$lib\reknix.dll.lib") {
+              cl /nologo /std:c11 /W4 /WX /MD /I $inc $source /Fe:program.exe /link $link.Split(' ')
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+              .\program.exe
+              if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            }
+          }

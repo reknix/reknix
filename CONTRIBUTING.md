@@ -31,13 +31,16 @@ dashboard, and a game with events.
 `make lint`, `make test` and `make gen-api` run `bun install` first.
 
 On every pull request GitHub checks all of this, with the database tests. It also
-tests the Godot add-on (on Godot 4.4, and against a real server), the C library on
-Linux and Windows, the dashboard in a browser, and the Docker install (`tests/docker.sh`).
+tests the Godot add-on (on Godot 4.4, and against a real server), the dashboard in a
+browser, and the Docker install (`tests/docker.sh`).
+
+A change in `sdks/core` or `sdks/c` also tests both on Linux and Windows, not on macOS.
 
 ## Releases
 
-Push a tag such as `v1.2.3` on a commit of `main`. GitHub runs all checks, tests
-both images and publishes them. `latest` moves only for the highest version
+Push a tag such as `v1.2.3` on a commit of `main`. GitHub runs the CI checks, tests
+both images and publishes them. The SDK tests are not part of a release, so check that
+they passed on `main`. `latest` moves only for the highest version
 without a `-` suffix.
 
 ## Guidelines
