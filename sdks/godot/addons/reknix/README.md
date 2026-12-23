@@ -16,8 +16,13 @@ Reknix.track("level_end", {"level": 3, "won": true, "seconds": 41})
   `set_consent(false)` deletes the player id and unsent events on the device.
 - **Private.** The player id is random. No device id, name or location is read. The server still
   sees the IP address, like any website. Say in your privacy policy that you collect this data.
-- **Sessions** start and end by themselves (`session_start`, `session_end`).
-- **Offline.** Up to 1,000 events wait on disk and go out later, in batches of 50.
+- **Sessions** start and end by themselves (`session_start`, `session_end`). A session ends when the node leaves
+  the tree, so `get_tree().quit()` counts and a cancelled quit does not. `session_end` goes out at the next launch.
+- **Offline.** Up to 1,000 events wait on disk and go out later, in batches of 50. New events are on disk within
+  5 seconds, so a crash loses little. After a game update, old events keep their old version.
+- **Limits.** Event names are cut to 64 characters; `.` and `..` are ignored. A param that would take an event's params
+  over 8,000 bytes is left out, with a warning. `INF` and `NAN` become `null`, as does anything nested over 16 deep.
+  Control characters other than tab and line breaks are removed.
 - **The game key is not a secret.** Anyone can read it from a shipped game. It can only add events to this game.
   Never put the `ADMIN_KEY` in a game.
 - A request that times out can be sent again, so an event can rarely count twice.

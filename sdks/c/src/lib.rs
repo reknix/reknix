@@ -61,8 +61,12 @@ pub unsafe extern "C" fn reknix_new(
         if !seed.is_null() {
             ptr::copy_nonoverlapping(seed, random.as_mut_ptr(), random.len());
         }
+        // Without random bytes, every player would get the same id.
+        if random == [0; 16] {
+            return ptr::null_mut();
+        }
+        let game_id = text(game_id);
         let client = Client::new(Config {
-            game_id: &text(game_id),
             platform: &text(platform),
             app_version: &text(app_version),
             os_version: &text(os_version),
@@ -71,7 +75,7 @@ pub unsafe extern "C" fn reknix_new(
                 0 => DEFAULT_MAX_BYTES,
                 bytes => bytes as usize,
             },
-            seed: random,
+            ..Config::new(&game_id, random)
         });
         Box::into_raw(Box::new(reknix_client(client)))
     })
@@ -298,6 +302,24 @@ mod tests {
     }
 
     #[test]
+    fn no_client_without_a_seed() {
+        for seed in [ptr::null(), [0u8; 16].as_ptr()] {
+            let c = unsafe {
+                reknix_new(
+                    c"g".as_ptr(),
+                    ptr::null(),
+                    ptr::null(),
+                    ptr::null(),
+                    0.0,
+                    0,
+                    seed,
+                )
+            };
+            assert!(c.is_null());
+        }
+    }
+
+    #[test]
     fn null_is_safe_everywhere() {
         unsafe {
             let c = ptr::null_mut();
@@ -328,7 +350,7 @@ mod tests {
                 ptr::null(),
                 f64::NAN,
                 1,
-                ptr::null(),
+                [1u8; 16].as_ptr(),
             );
             reknix_set_consent(c, 1, f64::NAN);
             reknix_track(c, ptr::null(), T);

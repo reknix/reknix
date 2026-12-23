@@ -6,10 +6,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#ifdef _WIN32
+#include <windows.h> /* MoveFileExA() */
+#endif
 
 #include "reknix.h"
 
 #define SAVE_FILE "reknix.bin"
+#define SAVE_TEMP SAVE_FILE ".tmp"
 
 /* ---- FILL THIS IN ----------------------------------------------------------
  * POST `body` to https://your-server/api/v1/events with the headers
@@ -52,14 +56,27 @@ static void load(reknix_client *client) {
     reknix_load(client, blob, len, now());
 }
 
+/* rename() that also replaces an old file on Windows. */
+static void replace_file(const char *from, const char *to) {
+#ifdef _WIN32
+    MoveFileExA(from, to, MOVEFILE_REPLACE_EXISTING);
+#else
+    rename(from, to);
+#endif
+}
+
+/* Writes a second file first, so that a crash cannot leave half a file. */
 static void save(reknix_client *client) {
     size_t len;
     const uint8_t *blob = reknix_save(client, &len);
     if (blob) {
-        FILE *file = fopen(SAVE_FILE, "wb");
+        FILE *file = fopen(SAVE_TEMP, "wb");
         if (file) {
-            fwrite(blob, 1, len, file);
-            fclose(file);
+            int written = fwrite(blob, 1, len, file) == len;
+            written = fclose(file) == 0 && written;
+            if (written) {
+                replace_file(SAVE_TEMP, SAVE_FILE);
+            }
         }
     }
 }

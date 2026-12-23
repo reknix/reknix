@@ -31,6 +31,10 @@ const MAX_PARAMS: usize = 8000;
 const MAX_TEXT: usize = 1024;
 /// Holds the largest event, plus one param that turns out not to fit.
 const SCRATCH: usize = 16 * 1024;
+/// New events are worth storing this many seconds after the last save.
+const SAVE_EVERY: f64 = 5.0;
+/// Where the events start in the end of a body, after the versions.
+const EVENTS: &[u8] = b",\"events\":[";
 
 /// What the client needs to know about the game.
 #[derive(Debug, Clone, Copy)]
@@ -48,16 +52,22 @@ pub struct Config<'a> {
     pub seed: [u8; 16],
 }
 
-impl Default for Config<'_> {
-    fn default() -> Self {
+impl<'a> Config<'a> {
+    /// The settings without a default. The rest starts empty, with a batch
+    /// every 30 seconds and [`DEFAULT_MAX_BYTES`] of memory:
+    /// `Config { platform: "windows", ..Config::new("my-game", seed) }`.
+    ///
+    /// There is no `Default`, so that the seed cannot be forgotten: all
+    /// players would get the same id.
+    pub fn new(game_id: &'a str, seed: [u8; 16]) -> Self {
         Config {
-            game_id: "",
+            game_id,
             platform: "",
             app_version: "",
             os_version: "",
             send_every: 30.0,
             max_bytes: DEFAULT_MAX_BYTES,
-            seed: [0; 16],
+            seed,
         }
     }
 }
@@ -115,7 +125,14 @@ pub struct Client {
     /// The batch being sent was deleted, but its request may still read `body`.
     stale: bool,
     saved: Vec<u8>,
+    /// Something changed that must be stored now.
     dirty: bool,
+    /// Events were added since the last save, and when that save was.
+    grown: bool,
+    saved_at: f64,
+    /// Versions of an earlier run, added to the events of that run while they
+    /// are restored. Empty at any other time.
+    stamp: Vec<u8>,
 
     consent: bool,
     player: Option<[u8; 16]>,
@@ -143,7 +160,7 @@ impl Client {
         json::string(&mut tail, config.app_version, 32);
         tail.extend_from_slice(b",\"os_version\":");
         json::string(&mut tail, config.os_version, 64);
-        tail.extend_from_slice(b",\"events\":[");
+        tail.extend_from_slice(EVENTS);
 
         let interval = if config.send_every.is_finite() {
             config.send_every.max(1.0)
@@ -173,6 +190,9 @@ impl Client {
             stale: false,
             saved: Vec::new(),
             dirty: false,
+            grown: false,
+            saved_at: 0.0,
+            stamp: Vec::new(),
             consent: false,
             player: None,
             session: None,
@@ -204,10 +224,21 @@ impl Client {
             return;
         }
         self.player = state.player;
+        // The game or the system may have been updated since these events.
+        if state.versions != self.versions() {
+            self.stamp.extend_from_slice(state.versions);
+        }
         for event in state.events() {
             self.scratch.clear();
             if event.len() <= SCRATCH {
                 self.scratch.extend_from_slice(event);
+                // An event without versions of its own ends with the timestamp.
+                let at = event.len().checked_sub(35);
+                if at.is_some_and(|at| event[at..].starts_with(b"\"timestamp\":\"")) {
+                    self.scratch.pop();
+                    self.scratch.extend_from_slice(&self.stamp);
+                    self.scratch.push(b'}');
+                }
                 self.push();
             }
         }
@@ -217,6 +248,7 @@ impl Client {
             self.session_start = clean_time(start, 0.0);
             self.end_session(clean_time(end, self.session_start));
         }
+        self.stamp.clear();
         self.begin_session();
     }
 
@@ -240,8 +272,11 @@ impl Client {
         self.consent
     }
 
-    /// Records one event. An empty name, `.` and `..` are ignored.
+    /// Records one event. The name and the keys are cut to 64 characters. An
+    /// empty name, `.` and `..` are ignored. After [`close`](Self::close), a
+    /// new session starts first.
     pub fn track(&mut self, event_type: &str, params: &[(&str, Value)], now: f64) {
+        self.set_now(now);
         self.begin(event_type);
         for &(key, value) in params {
             self.param(key, value);
@@ -263,6 +298,13 @@ impl Client {
         json::string(&mut self.scratch, event_type, 64);
         // The server refuses these, and one bad event fails its whole batch.
         self.building = !matches!(&self.scratch[at..], b"\"\"" | b"\".\"" | b"\"..\"");
+        // The game closed, then went on: a quit the player cancelled. Start the
+        // session here, because it uses the same buffer as this event.
+        if self.building && self.session.is_none() && &self.scratch[at..] != b"\"session_end\"" {
+            self.begin_session();
+            // There is a session now, so this does not come back here.
+            self.begin(event_type);
+        }
     }
 
     /// Adds a param to the event started by [`begin`](Self::begin). A param that
@@ -411,9 +453,11 @@ impl Client {
         }
     }
 
-    /// The game is closing: ends the session. Save after this.
+    /// The game is closing: ends the session. Save after this. An event recorded
+    /// later, such as after a cancelled quit, starts a new session.
     pub fn close(&mut self, now: f64) {
         self.set_now(now);
+        self.paused_at = None;
         if self.consent {
             self.end_session(self.now);
             self.dirty = true;
@@ -421,16 +465,32 @@ impl Client {
         }
     }
 
-    /// The bytes to store, or nothing if they did not change. Store them
-    /// whenever this returns some, and pass them to [`load`](Self::load) on the
-    /// next launch.
+    /// The bytes to store, or nothing. Call it every frame, store what it
+    /// returns and pass that to [`load`](Self::load) on the next launch.
+    ///
+    /// It returns bytes at once after consent, pause, close and an answer from
+    /// the server, and at most every 5 seconds when only new events wait. The
+    /// time is the `now` of the last call that had one.
     pub fn save(&mut self) -> Option<&[u8]> {
-        if !std::mem::take(&mut self.dirty) {
+        // A clock that was set back does not count as recent.
+        let recent = (0.0..SAVE_EVERY).contains(&(self.now - self.saved_at));
+        if !(self.dirty || self.grown && !recent) {
             return None;
         }
+        self.dirty = false;
+        self.grown = false;
+        self.saved_at = self.now;
         let end = self.paused_at.unwrap_or(self.now);
         let session = self.session.map(|id| (id, self.session_start, end));
-        let mut out = blob::Writer::new(&mut self.saved, self.consent, self.player, session);
+        // Not through `versions`, which would borrow all of `self`.
+        let versions = &self.tail[1..self.tail.len() - EVENTS.len()];
+        let mut out = blob::Writer::new(
+            &mut self.saved,
+            self.consent,
+            self.player,
+            session,
+            versions,
+        );
         for &(at, len) in &self.held {
             out.event(&self.body[at as usize..(at + len) as usize], &[]);
         }
@@ -447,6 +507,11 @@ impl Client {
     /// Events not yet accepted by the server.
     pub fn pending(&self) -> usize {
         self.held.len() + self.lens.len()
+    }
+
+    /// `,"platform":..,"app_version":..,"os_version":..`, as in a body.
+    fn versions(&self) -> &[u8] {
+        &self.tail[1..self.tail.len() - EVENTS.len()]
     }
 
     fn set_now(&mut self, now: f64) {
@@ -509,7 +574,9 @@ impl Client {
         }
         self.scratch.extend_from_slice(b"\",\"timestamp\":\"");
         json::utc(&mut self.scratch, at);
-        self.scratch.extend_from_slice(b"\"}");
+        self.scratch.push(b'"');
+        self.scratch.extend_from_slice(&self.stamp);
+        self.scratch.push(b'}');
         self.push();
     }
 
@@ -528,6 +595,7 @@ impl Client {
         }
         self.ring.push(&self.scratch);
         self.lens.push_back(len as u32);
+        self.grown = true;
         if !self.in_flight {
             if self.pending() >= BATCH && self.retry == 0.0 {
                 self.send_in(0.0);

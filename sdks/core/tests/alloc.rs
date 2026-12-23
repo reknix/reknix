@@ -36,9 +36,8 @@ static ALLOCATOR: Counting = Counting;
 #[test]
 fn track_and_idle_poll_do_not_allocate() {
     let mut client = Client::new(Config {
-        game_id: "g",
         send_every: 1e9,
-        ..Config::default()
+        ..Config::new("g", [1; 16])
     });
     client.set_consent(true, 1e9);
     let long = "Ñ\"\u{1}".repeat(500);
