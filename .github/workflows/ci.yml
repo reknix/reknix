@@ -102,6 +102,7 @@ jobs:
         run: cat server.log
 
   sdk:
+    name: sdk (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
@@ -110,7 +111,7 @@ jobs:
           # cargo rustc --release --crate-type staticlib -- --print native-static-libs
           - { os: ubuntu-latest, libs: "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" }
           - { os: macos-latest, libs: "-lSystem -lc -lm" }
-          - { os: windows-latest, libs: "kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib /defaultlib:msvcrt" }
+          - { os: windows-latest, libs: "kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib /defaultlib:msvcrt" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
