@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{MatchedPath, Request, State};
-use axum::http::{HeaderName, StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -17,6 +17,7 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::compression::{CompressionLayer, CompressionLevel, DefaultPredicate};
+use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::timeout::TimeoutLayer;
 use tower_http::trace::TraceLayer;
@@ -132,6 +133,22 @@ async fn metrics_endpoint(State(state): State<AppState>) -> Response {
         .into_response()
 }
 
+/// Lets games on other websites send events. A browser asks first, with an
+/// `OPTIONS` request, whether the website and the headers are fine. This does
+/// not keep anyone out: programs other than a browser never ask.
+fn cors(origins: &[HeaderValue]) -> CorsLayer {
+    let allowed = if origins.iter().any(|origin| origin == "*") {
+        AllowOrigin::any()
+    } else {
+        AllowOrigin::list(origins.iter().cloned())
+    };
+    CorsLayer::new()
+        .allow_origin(allowed)
+        .allow_methods([Method::POST])
+        .allow_headers([header::CONTENT_TYPE, HeaderName::from_static("x-game-key")])
+        .max_age(Duration::from_secs(24 * 60 * 60))
+}
+
 /// Builds the full application router.
 pub fn router(state: AppState) -> axum::Router {
     let admin = axum::Router::new()
@@ -147,7 +164,11 @@ pub fn router(state: AppState) -> axum::Router {
         .route("/games/{game_id}/keys/{key}", delete(games::delete_key))
         .route_layer(from_fn_with_state(state.cfg.clone(), require_admin));
     let api = axum::Router::new()
-        .route("/events", post(ingest::ingest_events))
+        // Only here: other websites must never read, not even with the admin key.
+        .route(
+            "/events",
+            post(ingest::ingest_events).layer(cors(&state.cfg.server.allowed_origins)),
+        )
         .merge(admin)
         .layer(TimeoutLayer::with_status_code(
             StatusCode::GATEWAY_TIMEOUT,

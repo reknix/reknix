@@ -6,7 +6,7 @@ use std::env;
 use std::str::FromStr;
 use std::time::Duration;
 
-use axum::http::HeaderName;
+use axum::http::{HeaderName, HeaderValue};
 
 /// A hundred years. More would leave the range of dates.
 const MAX_RETENTION_DAYS: i64 = 36_500;
@@ -27,6 +27,10 @@ pub struct Config {
 pub struct ServerConfig {
     pub port: u16,
     pub max_body_bytes: usize,
+    /// Websites whose games may send events, such as `https://play.example.com`,
+    /// or only `*` for all. A browser asks for this when the game is on another
+    /// address than the server.
+    pub allowed_origins: Vec<HeaderValue>,
 }
 
 /// PostgreSQL connection settings.
@@ -111,6 +115,12 @@ impl Config {
             server: ServerConfig {
                 port: vars.number("PORT", 8080)?,
                 max_body_bytes: vars.number("MAX_BODY_BYTES", 1 << 20)?,
+                allowed_origins: vars.read(
+                    "ALLOWED_ORIGINS",
+                    Vec::new(),
+                    parse_origins,
+                    "* or addresses such as https://play.example.com, separated by commas",
+                )?,
             },
             database: DatabaseConfig {
                 dsn: vars.text(
@@ -251,6 +261,26 @@ impl<F: Fn(&str) -> Option<String>> Vars<F> {
     }
 }
 
+/// Parses `*` or a list of addresses the way a browser names them: scheme, host
+/// and port in small letters. An address with a path would never match.
+fn parse_origins(raw: &str) -> Option<Vec<HeaderValue>> {
+    if raw == "*" {
+        return Some(vec![HeaderValue::from_static("*")]);
+    }
+    let origin = |raw: &str| {
+        let raw = raw.trim().trim_end_matches('/').to_ascii_lowercase();
+        let host = raw
+            .strip_prefix("https://")
+            .or_else(|| raw.strip_prefix("http://"))?;
+        let plain = |c: char| c.is_ascii_alphanumeric() || ".-:[]".contains(c);
+        if host.is_empty() || !host.chars().all(plain) {
+            return None;
+        }
+        raw.parse().ok()
+    };
+    raw.split(',').map(origin).collect()
+}
+
 /// Parses a Go-style duration (e.g. "30s", "5m", "1h", "15m30s").
 fn parse_duration(raw: &str) -> Option<Duration> {
     let raw = raw.trim();
@@ -328,6 +358,17 @@ mod tests {
     }
 
     #[test]
+    fn allowed_origins_are_written_as_a_browser_sends_them() {
+        let origins = |value| load(&[("ALLOWED_ORIGINS", value)]).unwrap().server;
+        assert!(origins("").allowed_origins.is_empty());
+        assert_eq!(origins("*").allowed_origins, ["*"]);
+        assert_eq!(
+            origins("https://Play.Example.com/, http://localhost:8000").allowed_origins,
+            ["https://play.example.com", "http://localhost:8000"]
+        );
+    }
+
+    #[test]
     fn a_wrong_value_stops_the_start_instead_of_using_the_default() {
         for (key, value) in [
             ("EVENT_RETENTION_DAYS", "365d"),
@@ -339,6 +380,11 @@ mod tests {
             ("DB_CONN_MAX_LIFETIME", "30"),
             ("STORAGE_ENDPOINT", "minio:9000"),
             ("CLIENT_IP_HEADER", "not a header"),
+            ("ALLOWED_ORIGINS", "play.example.com"),
+            ("ALLOWED_ORIGINS", "https://example.com/game"),
+            ("ALLOWED_ORIGINS", "https://*.example.com"),
+            ("ALLOWED_ORIGINS", "*, https://example.com"),
+            ("ALLOWED_ORIGINS", "https://a.example,,https://b.example"),
         ] {
             let err = load(&[(key, value)]).unwrap_err();
             assert!(err.contains(key), "{key}={value}: {err}");

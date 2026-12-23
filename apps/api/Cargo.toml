@@ -32,7 +32,7 @@ thiserror = "2"
 time = { version = "0.3", features = ["formatting", "parsing", "macros", "serde", "serde-well-known"] }
 tokio = { version = "1", features = ["full"] }
 tower = "0.5"
-tower-http = { version = "0.7", features = ["catch-panic", "compression-gzip", "compression-zstd", "request-id", "timeout", "trace"] }
+tower-http = { version = "0.7", features = ["catch-panic", "compression-gzip", "compression-zstd", "cors", "request-id", "timeout", "trace"] }
 utoipa = { version = "6", features = ["axum_extras", "time", "uuid"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }

@@ -16,6 +16,8 @@ services:
       API_KEY: ${API_KEY:-}
       # The HTTPS service below is a proxy.
       TRUST_PROXY: ${TRUST_PROXY:-${DOMAIN:+true}}
+      # Websites whose games may send events.
+      ALLOWED_ORIGINS: ${ALLOWED_ORIGINS:-}
       LIMIT_IP_KB_PER_MINUTE: ${LIMIT_IP_KB_PER_MINUTE:-2000}
       LIMIT_GAME_KB_PER_MINUTE: ${LIMIT_GAME_KB_PER_MINUTE:-20000}
       LIMIT_GAME_MB_PER_DAY: ${LIMIT_GAME_MB_PER_DAY:-5000}
