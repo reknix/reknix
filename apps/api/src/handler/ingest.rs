@@ -77,21 +77,29 @@ fn too_much_data(wait: u64) -> Response {
     ([(header::RETRY_AFTER, wait.to_string())], TOO_MUCH_DATA).into_response()
 }
 
+/// The `data` of an accepted batch, for the API spec.
+#[derive(utoipa::ToSchema)]
+pub struct Accepted {
+    pub accepted: usize,
+}
+
 /// Ingests one event batch. Enforces the configured body budget (in lieu of a
 /// statically-known `DefaultBodyLimit`), parses and validates the payload,
 /// rolls batch defaults down onto each event, then stores them.
 #[utoipa::path(
     post,
-    path = "/events",
+    path = "/api/v1/events",
     tag = "events",
     request_body = EventBatch,
     responses(
-        (status = 200, description = "Events accepted", body = Envelope),
+        (status = 200, description = "Events accepted", body = Accepted),
+        (status = 400, description = "Invalid body or missing fields", body = Envelope),
         (status = 401, description = "Game key missing or wrong", body = Envelope),
         (status = 403, description = "The key belongs to another game", body = Envelope),
         (status = 413, description = "Payload too large", body = Envelope),
         (status = 429, description = "Too much data, wait for Retry-After seconds", body = Envelope),
-        (status = 422, description = "Invalid body or missing fields", body = Envelope)
+        (status = 500, description = "The database failed", body = Envelope),
+        (status = 504, description = "Took too long, no body")
     ),
     security(
         ("x_game_key" = [])
@@ -202,7 +210,7 @@ pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Re
         };
         if let Err(err) = added {
             tracing::error!(%err, game_id = %batch.game_id, "failed to register game");
-            return ApiError::unprocessable("failed to register game").into_response();
+            return ApiError::failed("failed to register game").into_response();
         }
     }
     if let Err(err) = state
@@ -211,7 +219,7 @@ pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Re
         .await
     {
         tracing::error!(err = %format!("{err:#}"), game_id = %batch.game_id, "failed to store events");
-        return ApiError::unprocessable("failed to store events").into_response();
+        return ApiError::failed("failed to store events").into_response();
     }
 
     state.metrics.note_events(accepted);

@@ -118,6 +118,8 @@ address. Charts are two small components without a library.
 - **Players** reads sessions and saved totals only, never raw events.
 - **Events** reads raw events of one type. Params are summarized from the newest
   20,000, so the cost stays the same when a game grows.
+- The address always names the game. An unknown game shows a message, never the
+  numbers of another game.
 - A session counts for the UTC day it started on, and at most 24 hours of it.
 - "Came back after n days" means played exactly n days after the first day.
   Only days that are over count.
@@ -132,7 +134,7 @@ read, such as `EVENT_RETENTION_DAYS=365d`.
 | ---------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
 | `PORT`                 | `8080`                                                             | HTTP listen port                         |
 | `MAX_BODY_BYTES`       | `1048576` (1 MiB)                                                  | Event-posting body limit                 |
-| `DATABASE_URL`         | `postgres://analytics:analytics@localhost:5432/analytics?sslmode=disable` | PostgreSQL DSN (routed through PgBouncer) |
+| `DATABASE_URL`         | `postgres://analytics:analytics@localhost:5432/analytics?sslmode=disable` | PostgreSQL DSN. May go through PgBouncer |
 | `MIGRATION_DATABASE_URL` | *(falls back to `DATABASE_URL`)* | Direct DSN for migrations and the maintenance lock (bypasses PgBouncer) |
 | `DB_MAX_OPEN_CONNS`    | `25`                                                               | Most connections for events. The dashboard has 8 more |
 | `DB_MAX_IDLE_CONNS`    | `10`                                                               | Connections kept open                    |

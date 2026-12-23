@@ -21,6 +21,7 @@ test: install
 	cargo test --manifest-path sdks/core/Cargo.toml
 	cargo test --manifest-path sdks/c/Cargo.toml
 	cd apps/web && bun test
+	cd packages/api-client && bun test
 
 lint: install
 	cargo fmt --check --manifest-path apps/api/Cargo.toml

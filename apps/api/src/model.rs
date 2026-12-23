@@ -194,6 +194,8 @@ pub struct GameStats {
     /// The most common ones.
     pub platforms: Vec<PlayerShare>,
     pub app_versions: Vec<PlayerShare>,
+    /// Days that sessions are kept. 0 keeps them forever.
+    pub retention_days: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -236,6 +238,8 @@ pub struct EventDetail {
     /// How many events `params` is based on: the newest ones.
     pub sampled: usize,
     pub params: Vec<ParamSummary>,
+    /// Days that events are kept. 0 keeps them forever.
+    pub retention_days: i64,
 }
 
 #[derive(Debug, Clone, Serialize, ToSchema)]
@@ -263,6 +267,8 @@ pub struct NumberSummary {
     pub median: f64,
     /// The size of each bucket. The last one also holds everything above it.
     pub step: f64,
+    /// Every value is a whole number.
+    pub whole: bool,
     pub buckets: Vec<Bucket>,
 }
 

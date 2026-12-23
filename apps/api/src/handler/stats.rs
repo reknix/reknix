@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::AppState;
 use crate::error::{ApiError, MISSING_STATS_GAME_ID};
-use crate::model::Response as Envelope;
+use crate::model::{Event, EventDetail, EventTypeCount, GameStats, Response as Envelope};
 use crate::store::READ_TIMEOUT;
 
 type Params = Query<HashMap<String, String>>;
@@ -37,16 +37,17 @@ async fn answer<T: Serialize, E: Display>(query: impl Future<Output = Result<T, 
 /// The players of one game: active, new and returning, with play time.
 #[utoipa::path(
     get,
-    path = "/stats",
+    path = "/api/v1/stats",
     tag = "stats",
     params(
         ("game_id" = String, Query, description = "Game identifier"),
         ("days" = Option<i64>, Query, description = "Days up to today (1-365, default 30)")
     ),
     responses(
-        (status = 200, description = "A GameStats object in data", body = Envelope),
+        (status = 200, description = "The players of the game", body = GameStats),
         (status = 400, description = "Missing game_id", body = Envelope),
         (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
         (status = 504, description = "Query timed out", body = Envelope)
     ),
     security(("admin_key" = []))
@@ -66,15 +67,16 @@ pub async fn get_stats(State(state): State<AppState>, Query(params): Params) -> 
 /// Most recent events for one game.
 #[utoipa::path(
     get,
-    path = "/games/{game_id}/events",
+    path = "/api/v1/games/{game_id}/events",
     tag = "events",
     params(
         ("game_id" = String, Path, description = "Game identifier"),
         ("limit" = Option<i64>, Query, description = "Max events to return (1-500, default 50)")
     ),
     responses(
-        (status = 200, description = "Recent events for the game", body = Envelope),
+        (status = 200, description = "Recent events for the game", body = Vec<Event>),
         (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
         (status = 504, description = "Query timed out", body = Envelope)
     ),
     security(("admin_key" = []))
@@ -91,15 +93,16 @@ pub async fn latest_events(
 /// The event types of one game, most common first (at most 100).
 #[utoipa::path(
     get,
-    path = "/games/{game_id}/event-types",
+    path = "/api/v1/games/{game_id}/event-types",
     tag = "events",
     params(
         ("game_id" = String, Path, description = "Game identifier"),
         ("days" = Option<i64>, Query, description = "Days up to today (1-365, default 30)")
     ),
     responses(
-        (status = 200, description = "A list of EventTypeCount in data", body = Envelope),
+        (status = 200, description = "Event types with their counts", body = Vec<EventTypeCount>),
         (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
         (status = 504, description = "Query timed out", body = Envelope)
     ),
     security(("admin_key" = []))
@@ -116,7 +119,7 @@ pub async fn event_types(
 /// One event type: how often per day, and what its params contain.
 #[utoipa::path(
     get,
-    path = "/games/{game_id}/event-types/{event_type}",
+    path = "/api/v1/games/{game_id}/event-types/{event_type}",
     tag = "events",
     params(
         ("game_id" = String, Path, description = "Game identifier"),
@@ -124,8 +127,9 @@ pub async fn event_types(
         ("days" = Option<i64>, Query, description = "Days up to today (1-365, default 30)")
     ),
     responses(
-        (status = 200, description = "An EventDetail object in data", body = Envelope),
+        (status = 200, description = "Days and params of the type", body = EventDetail),
         (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 500, description = "The database failed", body = Envelope),
         (status = 504, description = "Query timed out", body = Envelope)
     ),
     security(("admin_key" = []))

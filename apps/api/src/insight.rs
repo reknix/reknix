@@ -119,10 +119,8 @@ fn describe(mut numbers: Vec<(f64, u32)>) -> Option<NumberSummary> {
     let at = |share: f64| numbers[((numbers.len() - 1) as f64 * share).round() as usize].0;
     // A few extreme values must not squeeze everyone else into one bucket.
     let high = at(0.99);
-    let step = step(
-        (high - min) / MAX_BUCKETS,
-        numbers.iter().all(|(n, _)| n.fract() == 0.0),
-    );
+    let whole = numbers.iter().all(|(n, _)| n.fract() == 0.0);
+    let step = step((high - min) / MAX_BUCKETS, whole);
     let start = (min / step).floor() * step;
     let last = (((high - start) / step).floor()).max(0.0) as usize;
     let mut buckets: Vec<(i64, HashSet<u32>)> = vec![Default::default(); last + 1];
@@ -137,6 +135,7 @@ fn describe(mut numbers: Vec<(f64, u32)>) -> Option<NumberSummary> {
         median: at(0.5),
         mean: numbers.iter().map(|(n, _)| n / numbers.len() as f64).sum(),
         step,
+        whole,
         buckets: buckets
             .into_iter()
             .enumerate()
@@ -230,6 +229,8 @@ mod tests {
             summarize(events).remove(0).numbers.unwrap()
         };
         assert_eq!(one(&[5.0, 5.0]).buckets.len(), 1);
+        assert!(one(&[5.0, 6.0]).whole);
+        assert!(!one(&[2.5, 3.0]).whole);
         assert_eq!(one(&[-3.0, 2.0]).buckets.first().unwrap().from, -3.0);
         let small = one(&[0.001, 0.002, 0.010]);
         assert!(small.buckets.len() <= 13 && small.step < 0.01, "{small:?}");

@@ -198,6 +198,7 @@ async fn stats_count_active_new_and_returning_players() {
     .await;
     let stats = &body["data"];
     assert_eq!(stats["active_7days"], 4);
+    assert_eq!(stats["retention_days"], 90);
     assert_eq!(
         stats["platforms"],
         json!([{"name": "android", "players": 4}])
@@ -271,6 +272,7 @@ async fn event_pages_show_types_days_and_params() {
     .await;
     let detail = &body["data"];
     assert_eq!(detail["sampled"], 4);
+    assert_eq!(detail["retention_days"], 90);
     assert_eq!(
         detail["daily"]
             .as_array()
@@ -281,6 +283,7 @@ async fn event_pages_show_types_days_and_params() {
         4
     );
     assert_eq!(detail["params"][0]["numbers"]["max"], 2.0);
+    assert_eq!(detail["params"][0]["numbers"]["whole"], true);
     assert_eq!(
         detail["params"][1]["totals"],
         json!([{"name": "blade", "count": 6.0}])

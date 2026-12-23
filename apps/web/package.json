@@ -11,12 +11,14 @@
     "build": "vite build",
     "preview": "vite preview",
     "check": "svelte-kit sync && svelte-check --fail-on-warnings",
-    "test": "bun test"
+    "test": "bun test",
+    "test:e2e": "playwright test"
   },
   "dependencies": {
     "@reknix/api-client": "workspace:*"
   },
   "devDependencies": {
+    "@playwright/test": "^1.0.0",
     "@sveltejs/kit": "^3.5.3",
     "@sveltejs/vite-plugin-svelte": "^7.3.3",
     "svelte": "^5.62.0",

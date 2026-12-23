@@ -1,10 +1,5 @@
-//! Pure-contract smoke tests for the analytics crate.
-//!
-//! These tests exercise only code that has no database or network dependency:
-//! serialization contracts, strict JSON parsing, metric rendering and config
-//! construction. HTTP-level tests using the `tower` dev-dependency
-//! (`ServiceExt::oneshot`) are reserved until the store/handler modules land,
-//! since the router cannot be built without a database.
+//! Tests without a database: JSON shapes, strict parsing and metrics.
+//! `database.rs` tests the endpoints.
 
 use reknix::metrics::Metrics;
 use reknix::model::{EventBatch, Response};

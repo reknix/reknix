@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { ApiError } from "@reknix/api-client";
   import { invalidateAll } from "$app/navigation";
   import Card from "#lib/components/Card.svelte";
   import { api } from "#lib/session.ts";
@@ -7,16 +8,24 @@
   let newGame = $state("");
   let problem = $state("");
   let copied = $state("");
+  // One action at a time: a double click must not make two keys.
+  let busy = $state(false);
 
   async function run(action: () => Promise<unknown>) {
+    if (busy) return false;
+    busy = true;
     problem = "";
     try {
       await action();
       await invalidateAll();
       return true;
     } catch (error) {
-      problem = error instanceof Error ? error.message : String(error);
+      // Loading again notices the refused key and shows the sign-in form.
+      if (error instanceof ApiError && error.status === 401) await invalidateAll();
+      else problem = error instanceof Error ? error.message : String(error);
       return false;
+    } finally {
+      busy = false;
     }
   }
 
@@ -33,8 +42,13 @@
 
   async function copy(key: string) {
     // Browsers only allow this over https or on localhost.
-    await navigator.clipboard.writeText(key);
-    copied = key;
+    problem = "";
+    try {
+      await navigator.clipboard.writeText(key);
+      copied = key;
+    } catch {
+      problem = "Could not copy. Select the key and copy it by hand.";
+    }
   }
 </script>
 
@@ -43,7 +57,7 @@
 <form onsubmit={add}>
   <label for="game">Add a game</label>
   <input id="game" bind:value={newGame} placeholder="my-game" pattern="[A-Za-z0-9._\-]+" maxlength="64" required />
-  <button>Add</button>
+  <button disabled={busy}>Add</button>
 </form>
 {#if problem}<p class="error" role="alert">{problem}</p>{/if}
 <p class="muted">A key goes into your game. It can only write events for that game, so it is not a secret.</p>
@@ -56,13 +70,13 @@
           <li>
             <code>{key}</code>
             {#if isSecureContext}<button onclick={() => copy(key)}>{copied === key ? "Copied" : "Copy"}</button>{/if}
-            <button onclick={() => remove(game.game_id, key)}>Delete</button>
+            <button disabled={busy} onclick={() => remove(game.game_id, key)}>Delete</button>
           </li>
         {:else}
           <li class="muted">No key yet.</li>
         {/each}
       </ul>
-      <button class="new" onclick={() => run(() => api().createKey(game.game_id))}>New key</button>
+      <button class="new" disabled={busy} onclick={() => run(() => api().createKey(game.game_id))}>New key</button>
     </Card>
   {/each}
 </div>

@@ -72,13 +72,19 @@ async fn metrics_middleware(State(state): State<AppState>, req: Request, next: N
     response
 }
 
+/// The `data` of the health check, for the API spec.
+#[derive(utoipa::ToSchema)]
+pub struct Health {
+    pub status: String,
+}
+
 /// Liveness check against the database pool.
 #[utoipa::path(
     get,
     path = "/health",
     tag = "health",
     responses(
-        (status = 200, description = "Service healthy", body = Envelope),
+        (status = 200, description = "Service healthy", body = Health),
         (status = 503, description = "Service degraded", body = Envelope)
     )
 )]

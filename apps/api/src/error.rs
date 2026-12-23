@@ -75,7 +75,7 @@ impl ApiError {
     }
 
     /// 500 with a fixed, client-safe message.
-    pub fn unprocessable(message: &'static str) -> Self {
+    pub fn failed(message: &'static str) -> Self {
         ApiError {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message,
@@ -89,6 +89,3 @@ impl IntoResponse for ApiError {
         (self.status, axum::Json(body)).into_response()
     }
 }
-
-/// Convenience result alias used across handlers.
-pub type ApiResult<T> = Result<T, ApiError>;

@@ -3,7 +3,7 @@
   import { goto, invalidateAll } from "$app/navigation";
   import { navigating, page } from "$app/state";
   import { RANGES, change, readFilter } from "#lib/filter.ts";
-  import { isSignedIn, signIn, signOut } from "#lib/session.ts";
+  import { signIn, signOut } from "#lib/session.ts";
 
   let { data, children } = $props();
   let key = $state("");
@@ -25,7 +25,8 @@
 
   function leave() {
     signOut();
-    invalidateAll();
+    // A new page, so a slow load cannot bring the numbers back.
+    location.reload();
   }
 </script>
 
@@ -43,7 +44,7 @@
 
 <main>
   {#if data.games}
-    {#if filter.game && page.url.pathname !== "/keys"}
+    {#if (filter.game || filter.unknown) && page.url.pathname !== "/keys"}
       <div class="filter">
         <nav aria-label="Period">
           {#each RANGES as days (days)}
@@ -54,9 +55,10 @@
         </nav>
         <select
           aria-label="Game"
-          value={filter.game.game_id}
+          value={filter.game?.game_id ?? ""}
           onchange={(event) => goto(change(page.url, { game: event.currentTarget.value, type: null }))}
         >
+          {#if filter.unknown}<option value="" disabled>Choose a game</option>{/if}
           {#each data.games as game (game.game_id)}
             <option value={game.game_id}>{game.name || game.game_id}</option>
           {/each}
@@ -65,17 +67,24 @@
     {/if}
     <!-- The old numbers stay, dimmed, until the new ones are here. -->
     <div class={["content", { busy: navigating.to }]} aria-busy={navigating.to !== null}>
-      {@render children()}
+      {#if filter.unknown && page.url.pathname !== "/keys"}
+        <p class="error" role="alert">Unknown game. Choose one of your games.</p>
+      {:else}
+        {@render children()}
+      {/if}
     </div>
   {:else}
     {#if data.problem}<p class="error" role="alert">{data.problem}</p>{/if}
-    {#if isSignedIn()}
+    {#if data.signedIn}
       <button onclick={() => invalidateAll()}>Try again</button>
       <button onclick={leave}>Sign out</button>
     {:else}
       <form onsubmit={open}>
         <label for="key">Admin key</label>
-        <p class="muted">The ADMIN_KEY of your server. This tab forgets it when you close it.</p>
+        <p class="muted">
+          The ADMIN_KEY of your server. It stays in this tab until you close it or sign out. Your password manager may
+          also save it.
+        </p>
         <input id="key" type="password" bind:value={key} autocomplete="current-password" required />
         <button>Open</button>
       </form>
