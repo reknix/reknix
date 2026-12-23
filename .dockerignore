@@ -1,0 +1,12 @@
+*
+!package.json
+!bun.lock
+!turbo.json
+!LICENSE
+!apps
+!packages
+**/node_modules
+**/target
+**/.svelte-kit
+apps/web/build
+**/.env*
