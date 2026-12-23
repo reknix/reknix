@@ -64,7 +64,7 @@ fn get(path: &str, auth: &str) -> Request<Body> {
 async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {
     let (app, _) = app("read").await;
     let batch = json!({"game_id": "t-flow", "session_id": "s1", "player_id": "p1", "events": [
-        {"event_type": "level_start", "params": {"level": 1}}, {"event_type": "level_end"}]});
+        {"event_type": "level_start", "params": {"text": "tab\t \\ \n \"é\""}}, {"event_type": "level_end"}]});
 
     assert_eq!(call(&app, post(batch.clone(), "wrong")).await.0, StatusCode::UNAUTHORIZED);
     assert_eq!(call(&app, post(batch, "write")).await.0, StatusCode::OK);
@@ -78,6 +78,10 @@ async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {
     let (_, stats) = call(&app, get("/api/v1/stats?game_id=t-flow", "Bearer read")).await;
     assert_eq!(stats["data"]["active_today"], 1);
     assert!(last(&stats["data"]["daily_stats"])["events"].as_i64().unwrap() >= 2);
+    let (_, latest) = call(&app, get("/api/v1/games/t-flow/events?limit=2", "Bearer read")).await;
+    let latest = latest["data"].as_array().unwrap();
+    assert!(latest.iter().any(|e| e["params"] == json!({"text": "tab\t \\ \n \"é\""})), "{latest:?}");
+    assert!(latest.iter().any(|e| e["params"] == json!({}) && e["session_id"] == "s1" && e["player_id"] == "p1"));
 }
 
 fn last(list: &Value) -> &Value {

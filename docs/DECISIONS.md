@@ -107,6 +107,9 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
      is far smaller than its events, and players, play time and returning players
      all follow from it. Different players write different rows.
 - **Chosen: sessions.** Daily totals are saved only when old sessions are deleted.
+- **Ingest without COPY:** COPY is the fastest way to load thousands of rows, but
+  a batch has at most 100. One `INSERT` from arrays, together with the sessions,
+  saves the extra trips and the transaction around them.
 - **Files:** `apps/api/src/store/sessions.rs`, `apps/api/src/store/stats.rs`,
   `apps/api/migrations/unified/0008_sessions.sql`.
 

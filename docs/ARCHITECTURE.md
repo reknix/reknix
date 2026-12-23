@@ -68,15 +68,11 @@ date or a NUL character gets a 400 for the whole batch.
 `sdks/godot` holds the Godot add-on (MIT) with its tests. The server stays AGPL.
 ## Data model & hot path
 
-- Ingestion writes through the PostgreSQL **COPY protocol** into the `events`
-  table's 10-column layout (`game_id, session_id, player_id, event_type,
-  params, platform, app_version, os_version, country, created_at`), with
-  proper COPY text escaping (backslash, tab, newline).
+- One SQL statement stores a batch: its events, its `sessions` (first and last
+  event, number of events), and `players` only when a player is new or plays on
+  a new day. That is one trip to the database, and a failed batch stores nothing.
 - `games` rows are ensured lazily via an in-memory cache: unknown IDs are
   inserted on first sight instead of rejected.
-- The same transaction updates `sessions` (first and last event, number of
-  events) with one statement per batch, and `players` only when a player is new
-  or plays on a new day. A failed batch stores nothing.
 - Events more than 90 days old or one day in the future are stored but make no
   session: that device has a wrong clock. Events without a player and a session
   id make none either.
@@ -204,11 +200,10 @@ and the next three at startup and then every hour. No external schedule is neede
 > **Note:** the DEFAULT partition holds any row whose month has no partition yet.
 > PostgreSQL refuses to create that month while such rows exist, so
 > `create_event_partition()` moves them first (`0006_partition_backfill.sql`).
-### PgBouncer & COPY compatibility
+### PgBouncer
 
-PgBouncer (v1.24+, transaction pooling) **does** support `COPY FROM STDIN`
-through the standard PostgreSQL wire protocol. No special routing to a direct DB
-connection is required for ingestion.
+PgBouncer works in transaction pooling mode from version 1.21 with
+`max_prepared_statements` above 0. Not tested in CI.
 
 `MIGRATION_DATABASE_URL` is provided as an optional env variable (similar to
 Prisma's `DIRECT_DATABASE_URL`) for DDL operations that should bypass PgBouncer
@@ -217,5 +212,5 @@ unspecified, migrations run over the same DSN as the application pool.
 
 | DSN variable            | Points to  | Used for                                       |
 | ----------------------- | ---------- | ---------------------------------------------- |
-| `DATABASE_URL`          | PgBouncer  | All runtime queries (reads, COPY ingestion)    |
+| `DATABASE_URL`          | PgBouncer  | All runtime queries (reads and ingest)       |
 | `MIGRATION_DATABASE_URL`| Direct PG  | `sqlx::migrate!` DDL only (falls back to `DATABASE_URL`) |

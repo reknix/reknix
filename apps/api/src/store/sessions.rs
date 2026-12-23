@@ -1,46 +1,12 @@
-//! Play sessions and players, updated in the same transaction as the events.
+//! Play sessions: which events belong together, and what stays of old ones.
 
 use std::collections::BTreeMap;
 
-use sqlx::{PgConnection, query};
+use sqlx::query;
 use time::{Date, Duration, OffsetDateTime, UtcOffset};
 
 use super::AnalyticsStore;
 use crate::model::Event;
-
-/// Players are only written when they are new or on a new day: most batches
-/// change nothing there.
-const RECORD_SQL: &str = "
-WITH batch AS (
-    SELECT * FROM UNNEST($2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::int[], $7::text[], $8::text[])
-        AS b(session_id, player_id, started_at, ended_at, events, platform, app_version)
-), seen AS (
-    SELECT player_id,
-           MIN((started_at AT TIME ZONE 'UTC')::date) AS first_day,
-           MAX((started_at AT TIME ZONE 'UTC')::date) AS last_day
-    FROM batch WHERE player_id <> '' GROUP BY player_id
-), players AS (
-    INSERT INTO analytics.players AS p (game_id, player_id, first_day, last_day)
-    SELECT $1, player_id, first_day, last_day FROM seen
-    WHERE NOT EXISTS (
-        SELECT FROM analytics.players k
-        WHERE k.game_id = $1 AND k.player_id = seen.player_id
-          AND k.first_day <= seen.first_day AND k.last_day >= seen.last_day
-    )
-    ORDER BY player_id
-    ON CONFLICT (game_id, player_id) DO UPDATE
-    SET first_day = LEAST(p.first_day, EXCLUDED.first_day), last_day = GREATEST(p.last_day, EXCLUDED.last_day)
-)
-INSERT INTO analytics.sessions AS s
-    (game_id, session_id, player_id, started_at, ended_at, events, platform, app_version)
-SELECT $1, * FROM batch
-ON CONFLICT (game_id, session_id) DO UPDATE
-SET started_at = LEAST(s.started_at, EXCLUDED.started_at),
-    ended_at = GREATEST(s.ended_at, EXCLUDED.ended_at),
-    events = s.events + EXCLUDED.events,
-    player_id = COALESCE(NULLIF(s.player_id, ''), EXCLUDED.player_id),
-    platform = COALESCE(NULLIF(s.platform, ''), EXCLUDED.platform),
-    app_version = COALESCE(NULLIF(s.app_version, ''), EXCLUDED.app_version)";
 
 /// Deletes old sessions and keeps their totals, in one statement so that no
 /// session is lost or counted twice.
@@ -64,18 +30,18 @@ const OLDEST: Duration = Duration::days(90);
 const NEWEST: Duration = Duration::days(1);
 
 #[derive(Debug, PartialEq)]
-struct Session<'a> {
-    player_id: &'a str,
-    started_at: OffsetDateTime,
-    ended_at: OffsetDateTime,
-    events: i32,
-    platform: &'a str,
-    app_version: &'a str,
+pub(super) struct Session<'a> {
+    pub player_id: &'a str,
+    pub started_at: OffsetDateTime,
+    pub ended_at: OffsetDateTime,
+    pub events: i32,
+    pub platform: &'a str,
+    pub app_version: &'a str,
 }
 
 /// Groups events by session. A client without sessions gets one per player and
 /// day; an event with neither belongs to no session. The map is sorted, so two batches never lock rows in opposite order.
-fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, Session<'_>> {
+pub(super) fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, Session<'_>> {
     let mut sessions = BTreeMap::new();
     for event in events {
         let at = event.timestamp.unwrap_or(now).to_offset(UtcOffset::UTC);
@@ -111,27 +77,6 @@ fn fill<'a>(field: &mut &'a str, value: &'a str) {
     if field.is_empty() {
         *field = value;
     }
-}
-
-pub(super) async fn record(db: &mut PgConnection, game_id: &str, events: &[Event]) -> sqlx::Result<()> {
-    let sessions = group(events, OffsetDateTime::now_utc());
-    if sessions.is_empty() {
-        return Ok(());
-    }
-    let ids: Vec<&str> = sessions.keys().map(String::as_str).collect();
-    let rows = || sessions.values();
-    query(RECORD_SQL)
-        .bind(game_id)
-        .bind(ids)
-        .bind(rows().map(|s| s.player_id).collect::<Vec<_>>())
-        .bind(rows().map(|s| s.started_at).collect::<Vec<_>>())
-        .bind(rows().map(|s| s.ended_at).collect::<Vec<_>>())
-        .bind(rows().map(|s| s.events).collect::<Vec<_>>())
-        .bind(rows().map(|s| s.platform).collect::<Vec<_>>())
-        .bind(rows().map(|s| s.app_version).collect::<Vec<_>>())
-        .execute(db)
-        .await?;
-    Ok(())
 }
 
 impl AnalyticsStore {

@@ -1,16 +1,52 @@
-//! Raw events: bulk insert, the newest ones, and the retention sweep.
+//! Raw events: storing them, the newest ones, and the retention sweep.
 
-use anyhow::Context;
 use serde_json::Value;
+use sqlx::types::Json;
 use sqlx::{FromRow, query, query_as};
-use time::format_description::well_known::Rfc3339;
-use time::{OffsetDateTime, UtcOffset};
+use time::OffsetDateTime;
 
 use super::{AnalyticsStore, sessions};
 use crate::model::Event;
 
-/// Column order must match [`build_copy_rows`].
-const COPY_EVENTS_SQL: &str = "COPY analytics.events (game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at) FROM STDIN";
+/// Events, sessions and players in one statement: one trip to the database, and
+/// all or nothing without a separate transaction. Players are only written when
+/// they are new or on a new day; most batches change nothing there.
+const RECORD_SQL: &str = "
+WITH events AS (
+    INSERT INTO analytics.events
+        (game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at)
+    SELECT $1, * FROM UNNEST($9::text[], $10::text[], $11::text[], $12::jsonb[], $13::text[], $14::text[], $15::text[], $16::text[], $17::timestamptz[])
+), batch AS (
+    SELECT * FROM UNNEST($2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::int[], $7::text[], $8::text[])
+        AS b(session_id, player_id, started_at, ended_at, events, platform, app_version)
+), seen AS (
+    SELECT player_id,
+           MIN((started_at AT TIME ZONE 'UTC')::date) AS first_day,
+           MAX((started_at AT TIME ZONE 'UTC')::date) AS last_day
+    FROM batch WHERE player_id <> '' GROUP BY player_id
+), players AS (
+    INSERT INTO analytics.players AS p (game_id, player_id, first_day, last_day)
+    SELECT $1, player_id, first_day, last_day FROM seen
+    WHERE NOT EXISTS (
+        SELECT FROM analytics.players k
+        WHERE k.game_id = $1 AND k.player_id = seen.player_id
+          AND k.first_day <= seen.first_day AND k.last_day >= seen.last_day
+    )
+    ORDER BY player_id
+    ON CONFLICT (game_id, player_id) DO UPDATE
+    SET first_day = LEAST(p.first_day, EXCLUDED.first_day), last_day = GREATEST(p.last_day, EXCLUDED.last_day)
+)
+INSERT INTO analytics.sessions AS s
+    (game_id, session_id, player_id, started_at, ended_at, events, platform, app_version)
+SELECT $1, * FROM batch
+ON CONFLICT (game_id, session_id) DO UPDATE
+SET started_at = LEAST(s.started_at, EXCLUDED.started_at),
+    ended_at = GREATEST(s.ended_at, EXCLUDED.ended_at),
+    events = s.events + EXCLUDED.events,
+    player_id = COALESCE(NULLIF(s.player_id, ''), EXCLUDED.player_id),
+    platform = COALESCE(NULLIF(s.platform, ''), EXCLUDED.platform),
+    app_version = COALESCE(NULLIF(s.app_version, ''), EXCLUDED.app_version)";
+
 const LATEST_EVENTS_SQL: &str = "SELECT game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE game_id = $1 ORDER BY created_at DESC LIMIT $2";
 const OLD_EVENTS_SQL: &str = "SELECT game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE created_at < $1 ORDER BY created_at ASC LIMIT $2";
 const DELETE_EVENTS_BEFORE_SQL: &str = "DELETE FROM analytics.events WHERE created_at < $1";
@@ -54,14 +90,34 @@ fn optional_non_empty(value: String) -> Option<String> {
 impl AnalyticsStore {
     /// Stores the events of one game and updates their sessions, all or
     /// nothing, so a game can safely send a failed batch again.
-    pub async fn insert_events(&self, game_id: &str, events: &[Event]) -> anyhow::Result<()> {
-        let rows = build_copy_rows(events);
-        let mut tx = self.pool.begin().await.context("begin")?;
-        let mut copy = tx.copy_in_raw(COPY_EVENTS_SQL).await.context("start COPY FROM STDIN")?;
-        copy.send(rows).await.context("stream copy data to postgres")?;
-        copy.finish().await.context("finish COPY FROM STDIN")?;
-        sessions::record(&mut tx, game_id, events).await.context("update sessions")?;
-        tx.commit().await.context("commit")
+    pub async fn insert_events(&self, game_id: &str, events: &[Event]) -> sqlx::Result<()> {
+        fn column<'a, T: 'a, U>(rows: impl Iterator<Item = &'a T>, field: impl Fn(&'a T) -> U) -> Vec<U> {
+            rows.map(field).collect()
+        }
+        let now = OffsetDateTime::now_utc();
+        let no_params = Value::Object(Default::default());
+        let sessions = sessions::group(events, now);
+        query(RECORD_SQL)
+            .bind(game_id)
+            .bind(column(sessions.keys(), String::as_str))
+            .bind(column(sessions.values(), |s| s.player_id))
+            .bind(column(sessions.values(), |s| s.started_at))
+            .bind(column(sessions.values(), |s| s.ended_at))
+            .bind(column(sessions.values(), |s| s.events))
+            .bind(column(sessions.values(), |s| s.platform))
+            .bind(column(sessions.values(), |s| s.app_version))
+            .bind(column(events.iter(), |e| e.session_id.as_str()))
+            .bind(column(events.iter(), |e| e.player_id.as_str()))
+            .bind(column(events.iter(), |e| e.event_type.as_str()))
+            .bind(column(events.iter(), |e| Json(e.params.as_ref().unwrap_or(&no_params))))
+            .bind(column(events.iter(), |e| e.platform.as_deref().unwrap_or("")))
+            .bind(column(events.iter(), |e| e.app_version.as_deref().unwrap_or("")))
+            .bind(column(events.iter(), |e| e.os_version.as_deref().unwrap_or("")))
+            .bind(column(events.iter(), |e| e.country.as_deref().unwrap_or("")))
+            .bind(column(events.iter(), |e| e.timestamp.unwrap_or(now)))
+            .execute(&self.pool)
+            .await?;
+        Ok(())
     }
 
     /// The most recent events of a game, newest first.
@@ -82,131 +138,5 @@ impl AnalyticsStore {
     pub async fn delete_events_before(&self, before: OffsetDateTime) -> sqlx::Result<u64> {
         let deleted = query(DELETE_EVENTS_BEFORE_SQL).bind(before).execute(&self.pool).await?;
         Ok(deleted.rows_affected())
-    }
-}
-
-// PostgreSQL COPY text format
-
-/// Applies COPY text escaping to `bytes`: `\` becomes `\\`, while literal
-/// `\n`, `\r` and `\t` control characters become the two-character sequences
-/// `\n`, `\r`, `\t`.
-fn escape_copy(bytes: impl AsRef<[u8]>) -> Vec<u8> {
-    let mut out = Vec::with_capacity(bytes.as_ref().len());
-    for &byte in bytes.as_ref() {
-        match byte {
-            b'\\' => out.extend_from_slice(b"\\\\"),
-            b'\n' => out.extend_from_slice(b"\\n"),
-            b'\r' => out.extend_from_slice(b"\\r"),
-            b'\t' => out.extend_from_slice(b"\\t"),
-            other => out.push(other),
-        }
-    }
-    out
-}
-
-/// Appends a single COPY field, escaped, followed by a tab or, for the last
-/// column, a newline.
-fn push_copy_field(buf: &mut Vec<u8>, field: impl AsRef<[u8]>, last: bool) {
-    buf.extend_from_slice(&escape_copy(field));
-    buf.push(if last { b'\n' } else { b'\t' });
-}
-
-/// Serializes events into the COPY text rows used by `COPY_EVENTS_SQL`.
-fn build_copy_rows(events: &[Event]) -> Vec<u8> {
-    let mut buf = Vec::with_capacity(events.len() * 192);
-    for event in events {
-        let params = match &event.params {
-            Some(params) => serde_json::to_vec(params).unwrap_or_else(|_| b"{}".to_vec()),
-            None => b"{}".to_vec(),
-        };
-        let created_at = event
-            .timestamp
-            .unwrap_or_else(OffsetDateTime::now_utc)
-            .to_offset(UtcOffset::UTC);
-        let created_at = match created_at.format(&Rfc3339) {
-            Ok(rendered) => rendered,
-            Err(error) => {
-                tracing::error!(%error, %created_at, "failed to format created_at; using epoch");
-                "1970-01-01T00:00:00Z".to_owned()
-            }
-        };
-
-        push_copy_field(&mut buf, &event.game_id, false);
-        push_copy_field(&mut buf, &event.session_id, false);
-        push_copy_field(&mut buf, &event.player_id, false);
-        push_copy_field(&mut buf, &event.event_type, false);
-        push_copy_field(&mut buf, &params, false);
-        push_copy_field(&mut buf, event.platform.as_deref().unwrap_or(""), false);
-        push_copy_field(&mut buf, event.app_version.as_deref().unwrap_or(""), false);
-        push_copy_field(&mut buf, event.os_version.as_deref().unwrap_or(""), false);
-        push_copy_field(&mut buf, event.country.as_deref().unwrap_or(""), false);
-        push_copy_field(&mut buf, created_at, true);
-    }
-    buf
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-    use time::macros::datetime;
-
-    #[test]
-    fn escape_copy_escapes_backslash_and_control_characters() {
-        assert_eq!(escape_copy(b"a\\b"), b"a\\\\b".to_vec());
-        assert_eq!(escape_copy(b"line1\nline2"), b"line1\\nline2".to_vec());
-        assert_eq!(
-            escape_copy(b"carriage\rreturn"),
-            b"carriage\\rreturn".to_vec()
-        );
-        assert_eq!(escape_copy(b"tab\there"), b"tab\\there".to_vec());
-        assert_eq!(escape_copy(b"plain ascii 123"), b"plain ascii 123".to_vec());
-    }
-
-    #[test]
-    fn params_or_default_is_empty_object_when_absent() {
-        let event = Event {
-            game_id: String::new(),
-            session_id: String::new(),
-            player_id: String::new(),
-            event_type: String::new(),
-            params: None,
-            platform: None,
-            app_version: None,
-            os_version: None,
-            country: None,
-            timestamp: None,
-        };
-        assert_eq!(
-            event.params_or_default(),
-            Value::Object(serde_json::Map::new())
-        );
-    }
-
-    #[test]
-    fn build_copy_rows_produces_tab_separated_ten_column_rows() {
-        let event = Event {
-            game_id: "game_1".into(),
-            session_id: "session\n1".into(),
-            player_id: "player_1".into(),
-            event_type: "level_up".into(),
-            params: Some(json!({ "score": 10 })),
-            platform: Some("web".into()),
-            app_version: Some("1.2.3".into()),
-            os_version: Some("Windows 11".into()),
-            country: Some("US".into()),
-            timestamp: Some(datetime!(2026-09-02 12:00:00 UTC)),
-        };
-
-        let line = String::from_utf8(build_copy_rows(std::slice::from_ref(&event))).unwrap();
-
-        let expected = concat!(
-            "game_1\tsession\\n1\tplayer_1\tlevel_up\t",
-            "{\"score\":10}\tweb\t1.2.3\tWindows 11\tUS\t",
-            "2026-09-02T12:00:00Z\n"
-        );
-        assert_eq!(line, expected);
-        assert_eq!(line.matches('\t').count(), 9);
-        assert_eq!(line.matches('\n').count(), 1);
     }
 }

@@ -104,11 +104,6 @@ impl Event {
             && self.event_type != ".."
             && self.timestamp.is_none_or(|at| at.checked_to_offset(UtcOffset::UTC).is_some_and(|at| at.year() > 0))
     }
-
-    /// `params` defaults to `{}` when absent.
-    pub fn params_or_default(&self) -> Value {
-        self.params.clone().unwrap_or_else(|| Value::Object(Default::default()))
-    }
 }
 
 /// Keeps the event pages fast: they read thousands of events at once.
