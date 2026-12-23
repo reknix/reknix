@@ -4,7 +4,7 @@ dev: install
 	$(MAKE) -j2 dev-api dev-web
 
 dev-api:
-	cd apps/api && cargo watch -x run
+	cargo run --manifest-path apps/api/Cargo.toml --bin reknix
 
 dev-web:
 	cd apps/web && bun dev
@@ -16,13 +16,13 @@ build: build-web
 build-web: install
 	cd apps/web && bun run build
 
-test:
+test: install
 	cargo test --manifest-path apps/api/Cargo.toml
 	cargo test --manifest-path sdks/core/Cargo.toml
 	cargo test --manifest-path sdks/c/Cargo.toml
 	cd apps/web && bun test
 
-lint:
+lint: install
 	cargo fmt --check --manifest-path apps/api/Cargo.toml
 	cargo clippy --locked --all-targets --manifest-path apps/api/Cargo.toml -- -D warnings
 	for crate in core c; do \
@@ -38,7 +38,7 @@ fmt:
 	cargo fmt --manifest-path sdks/c/Cargo.toml
 	bun run format
 
-gen-api:
+gen-api: install
 	cd apps/api && cargo run --bin gen-openapi > ../../packages/api-client/openapi.json
 	cd packages/api-client && bun run generate
 

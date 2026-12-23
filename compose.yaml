@@ -18,7 +18,18 @@ services:
       TRUST_PROXY: ${TRUST_PROXY:-${DOMAIN:+true}}
       LIMIT_IP_KB_PER_MINUTE: ${LIMIT_IP_KB_PER_MINUTE:-2000}
       LIMIT_GAME_KB_PER_MINUTE: ${LIMIT_GAME_KB_PER_MINUTE:-20000}
+      LIMIT_GAME_MB_PER_DAY: ${LIMIT_GAME_MB_PER_DAY:-5000}
+      # A header with the player's address, set by a service in front of Caddy.
+      CLIENT_IP_HEADER: ${CLIENT_IP_HEADER:-}
+      MAX_BODY_BYTES: ${MAX_BODY_BYTES:-1048576}
+      DB_MAX_OPEN_CONNS: ${DB_MAX_OPEN_CONNS:-25}
       EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-90}
+      # The archive for old events. No endpoint, no archive.
+      STORAGE_ENDPOINT: ${STORAGE_ENDPOINT:-}
+      STORAGE_BUCKET: ${STORAGE_BUCKET:-analytics}
+      STORAGE_ACCESS_KEY: ${STORAGE_ACCESS_KEY:-}
+      STORAGE_SECRET_KEY: ${STORAGE_SECRET_KEY:-}
+      STORAGE_REGION: ${STORAGE_REGION:-auto}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:
       - "${LISTEN:-8080}:8080"
