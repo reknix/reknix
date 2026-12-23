@@ -31,8 +31,11 @@ jobs:
       - uses: actions/checkout@v4
       - uses: oven-sh/setup-bun@v2
       - run: bun install --frozen-lockfile
-      - name: Build the dashboard
-        run: bun --cwd apps/web run build
+      - name: Check and build the dashboard
+        run: |
+          bun --cwd apps/web run check
+          bun --cwd apps/web run test
+          bun --cwd apps/web run build
       - name: Check the API client
         run: bun --cwd packages/api-client run check
       - uses: actions/cache@v4
@@ -55,6 +58,7 @@ jobs:
             ./apps/api/target/debug/sw-analytics-rs > server.log 2>&1 &
           curl --retry 30 --retry-delay 1 --retry-connrefused -fsS localhost:8080/health
           curl -fsS localhost:8080/ | grep -q _app
+          curl -fsSI -H 'Accept-Encoding: br' localhost:8080/events | grep -qi 'content-encoding: br'
       - name: Godot SDK tests, against that server
         env:
           REKNIX_E2E_URL: http://localhost:8080

@@ -21,11 +21,12 @@ offline query verification by preparing `.sqlx` metadata with
 | `error`    | `ApiError` portal plus `IntoResponse` mapping to status codes + JSON envelope.     |
 | `model`    | Wire types: `Event`, `EventBatch`, `Game`, `GameStats`, `Response` (strict parsing). |
 | `metrics`  | Prometheus registry and counters (events ingested, HTTP requests).               |
-| `store`    | PostgreSQL access: pool management, COPY bulk insert, games/players/aggregates.  |
-| `handler`  | HTTP handlers implementing the API contract below.                                |
+| `store`    | PostgreSQL access, one file per topic: `events`, `sessions`, `games`, `stats`.   |
+| `insight`  | Summarizes the params of one event type (pure, no database).                     |
+| `handler`  | HTTP API: router and access control, then `ingest`, `games` and `stats`.          |
 | `worker`   | Retention daemon: periodic archive + prune.                                       |
 | `archive`  | Archival destination behind a trait: S3-compatible (feature `s3`) or `NullArchive`. |
-| `web`      | Embedded single-file dashboard served via `rust-embed`.                           |
+| `web`      | Serves the built dashboard from the binary: precompressed, cached by the browser. |
 | `main`     | Process bootstrap and **DI wiring**: builds `Config` → `Store`/`Metrics`/`Archive` → `Handler` → `Router`, then serves. |
 
 `main` owns all dependency-injection wiring; every other module is constructed
@@ -39,13 +40,18 @@ Replicates the Go API exactly.
 | ------ | ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- | --------------------------- | --------------- |
 | GET    | `/health`                            | Liveness probe; `data.status` reflects DB connectivity.                                                              | 200 `{success,data:{status}}` | 503             |
 | GET    | `/metrics`                           | Prometheus text exposition format.                                                                                   | 200                         | —               |
-| GET    | `/`                                  | Embedded single-file web dashboard.                                                                                  | 200                         | 404             |
+| GET    | `/`, `/events`, `/keys`              | The dashboard.                                                                                                       | 200                         | 404             |
 | POST   | `/api/v1/events`                     | `X-Game-Key` auth; max 100 events per batch; body limit; roll-down + COPY insert → `{success:true,message:"ok",data:{accepted:N}}`. | 200                  | 400/401/413/500 |
 | GET    | `/api/v1/games`                      | List registered games.                                                                                               | 200                         | —               |
-| GET    | `/api/v1/stats?game_id=&days=`       | Aggregated stats; `days` defaults to 30, valid range 1..365.                                                         | 200                         | 400             |
+| GET    | `/api/v1/stats?game_id=&days=`       | Active, new and returning players; `days` defaults to 30 (1..365).                                                        | 200                         | 400             |
 | GET    | `/api/v1/games/{game_id}/events?limit=` | Recent events for a game; `limit` defaults to 50, valid range 1..500.                                              | 200                         | 400             |
 
-The read endpoints (`/games`, `/stats`, `/games/{game_id}/events`) need
+| GET    | `/api/v1/games/{game_id}/event-types?days=` | Event types with their counts, most common first.                                                            | 200                         | 401             |
+| GET    | `/api/v1/games/{game_id}/event-types/{event_type}?days=` | One event type: count per day, and what its params contain.                                     | 200                         | 401             |
+| POST   | `/api/v1/games/{game_id}/keys`       | New write key; adds the game when it is new.                                                                         | 201                         | 400/401         |
+| DELETE | `/api/v1/games/{game_id}/keys/{key}` | Deletes a write key.                                                                                                 | 200                         | 401/404         |
+
+Everything except `/events`, `/health` and `/metrics` needs
 `Authorization: Bearer <ADMIN_KEY>` and answer 401 without it. The dashboard asks
 for this key and keeps it for the browser tab only.
 
@@ -68,8 +74,11 @@ the whole batch.
   proper COPY text escaping (backslash, tab, newline).
 - `games` rows are ensured lazily via an in-memory cache: unknown IDs are
   inserted on first sight instead of rejected.
-- `players` upserts are enqueued on a bounded async queue that **drops on
-  overflow**, so ingestion never blocks on secondary bookkeeping.
+- The same transaction updates `sessions` (first and last event, number of
+  events) with one statement per batch, and `players` only when a player is new
+  or plays on a new day. A failed batch stores nothing.
+- Events more than 90 days old or one day in the future are stored but make no
+  session: that device has a wrong clock.
 - The batch-level fields in `EventBatch` are rolled down onto every event in
   the handler before insert.
 
@@ -82,6 +91,23 @@ the whole batch.
   Compiled only behind the default `s3` feature (`aws-sdk-s3`, rustls).
 - Prunes expired events, then deletes rows **before `min(cutoff,
   lastArchived)`** so nothing is dropped before it is safely archived.
+
+- Then deletes the sessions of expired days and the players who were not seen
+  since, and keeps the totals of each day in `reporting.days`. A player who
+  comes back after that counts as new.
+
+## Dashboard
+
+SvelteKit with `adapter-static`: it builds to plain files, so there is no Node
+server. Pages load their data in `+page.ts`; the game and the period are in the
+address. Charts are two small components without a library.
+
+- **Players** reads sessions and saved totals only, never raw events.
+- **Events** reads raw events of one type. Params are summarized from the newest
+  20,000, so the cost stays the same when a game grows.
+- A session counts for the UTC day it started on, and at most 24 hours of it.
+- "Came back after n days" means played exactly n days after the first day.
+  Only days that are over count.
 
 ## Config surface
 
@@ -155,8 +181,8 @@ split by concern:
 | --------- | -------------------------------------------------- | -------------- |
 | `core`    | `schema_migrations`, `version_info`, extensions     | `0001_core`    |
 | `games`   | `game_registry`, `game_settings`                    | `0002_games`   |
-| `analytics` | `events` (partitioned), `players`                 | `0003_analytics` |
-| `reporting` | `daily_game_stats`, `hourly_game_stats`, `player_cohorts`, `funnel_stats` | `0004_reporting` |
+| `analytics` | `events` (partitioned), `sessions`, `players`     | `0003_analytics`, `0008_sessions` |
+| `reporting` | `days`: totals of days whose sessions are deleted  | `0008_sessions` |
 | (partition mgmt) | `create_event_partition()` helper + monthly partitions | `0005_partitions` |
 
 ### Partitioning (`analytics.events`)
