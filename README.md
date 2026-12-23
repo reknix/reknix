@@ -83,8 +83,32 @@ Everything speaks a shared JSON envelope (`{success, message, data, error}`),
 and the API contract is published as **OpenAPI 3.1** so the web dashboard and a
 typed TypeScript client are generated from the same source of truth.
 
-## Quick start
+## Install
 
+You need a server with [Docker](https://docs.docker.com/engine/install/).
+
+```bash
+git clone https://github.com/reknix/reknix && cd reknix
+./install.sh
+```
+
+This creates random keys in `.env`, then starts reknix and PostgreSQL. Open
+`http://your-server:8080` and sign in with `ADMIN_KEY` from `.env`.
+
+With a domain that points to the server, you get HTTPS too:
+
+```bash
+DOMAIN=stats.example.com ./install.sh
+```
+
+- **Update:** `git pull && docker compose up -d --build --wait`
+- **Back up:** `docker compose exec -T db pg_dump -U reknix -Fc reknix > reknix.dump`
+- **Stop:** `docker compose down` (your data stays)
+
+The first install builds reknix from source, which takes several minutes and
+about 4 GB of memory.
+
+## Develop
 Requirements: a recent Rust toolchain, [Bun](https://bun.sh) for the web
 workspace, and PostgreSQL 18.
 
@@ -127,8 +151,8 @@ docs/               Architecture · decisions · monorepo plan
 ## Status
 
 Early but working. Ingest, stats and the Godot add-on are tested against
-PostgreSQL 18 on every change. Not there yet: a key per game, rate limits and a
-one-command install. This is the **core, open-source** project; a hosted
+PostgreSQL 18 on every change. Not there yet: a key per game and
+rate limits. This is the **core, open-source** project; a hosted
 multi-tenant service is planned separately.
 
 ## License

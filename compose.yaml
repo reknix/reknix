@@ -1,0 +1,52 @@
+# reknix with its own PostgreSQL. ./install.sh writes .env and starts it.
+name: reknix
+
+services:
+  reknix:
+    image: ghcr.io/reknix/reknix:${REKNIX_VERSION:-latest}
+    build: .
+    restart: unless-stopped
+    depends_on:
+      db:
+        condition: service_healthy
+    environment:
+      DATABASE_URL: postgres://reknix:${DB_PASSWORD:?run ./install.sh first}@db:5432/reknix?sslmode=disable
+      API_KEY: ${API_KEY:?run ./install.sh first}
+      ADMIN_KEY: ${ADMIN_KEY:?run ./install.sh first}
+      EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-90}
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+    ports:
+      - "${LISTEN:-8080}:8080"
+
+  db:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: reknix
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?run ./install.sh first}
+      POSTGRES_DB: reknix
+    volumes:
+      - db:/var/lib/postgresql
+    healthcheck:
+      # Over TCP: the first start answers on the socket before it is ready.
+      test: pg_isready -h 127.0.0.1 -U reknix
+      interval: 5s
+      start_period: 60s
+      start_interval: 1s
+
+  # HTTPS with a certificate from Let's Encrypt. Starts when DOMAIN is set.
+  https:
+    image: caddy:2-alpine
+    profiles: [https]
+    restart: unless-stopped
+    depends_on: [reknix]
+    command: caddy reverse-proxy --from ${DOMAIN:-localhost} --to reknix:8080
+    ports:
+      - "80:80"
+      - "443:443"
+    volumes:
+      - https:/data
+
+volumes:
+  db:
+  https:
