@@ -223,7 +223,8 @@ func _notification(what: int) -> void:
 				_save()
 				flush()
 		NOTIFICATION_APPLICATION_RESUMED:
-			if _consent and Time.get_unix_time_from_system() - _paused_at > SESSION_BREAK:
+			# Without a pause before it, there was no break.
+			if _consent and _paused_at > 0.0 and Time.get_unix_time_from_system() - _paused_at > SESSION_BREAK:
 				_end_session(_paused_at)
 				_begin_session()
 			_paused_at = 0.0

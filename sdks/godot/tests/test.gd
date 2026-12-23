@@ -241,6 +241,8 @@ func _a_cancelled_quit_keeps_the_session() -> void:
 	var c := _client()
 	c.set_consent(true)
 	var session: String = c._session_id
+	c._notification(NOTIFICATION_APPLICATION_RESUMED)
+	_check(c._session_id == session, "a resume without a pause keeps the session")
 	c._notification(NOTIFICATION_WM_CLOSE_REQUEST)
 	c.track("still_playing")
 	_check(c._session_id == session and _names(c._queue) == ["session_start", "still_playing"]
