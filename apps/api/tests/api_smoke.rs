@@ -6,9 +6,9 @@
 //! (`ServiceExt::oneshot`) are reserved until the store/handler modules land,
 //! since the router cannot be built without a database.
 
+use reknix::metrics::Metrics;
+use reknix::model::{EventBatch, Response};
 use serde_json::json;
-use sw_analytics_rs::metrics::Metrics;
-use sw_analytics_rs::model::{EventBatch, Response};
 
 /// `Response::ok` must serialize to the exact Go-shaped envelope with the
 /// empty `message`/`error` keys omitted.

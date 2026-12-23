@@ -161,6 +161,10 @@ docs/               Architecture · decisions · monorepo plan
 - **Monorepo & tooling** — `docs/MONOPLAN.md`
 - **OpenAPI spec** — `packages/api-client/openapi.json`
 
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems [privately](SECURITY.md).
+
 ## Status
 
 Early but working. Ingest, stats and the Godot add-on are tested against

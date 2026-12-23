@@ -1,5 +1,5 @@
 <script lang="ts">
-  import type { NumberSummary } from "@sw-analytics/api-client";
+  import type { NumberSummary } from "@reknix/api-client";
   import { page } from "$app/state";
   import BarList from "$lib/components/BarList.svelte";
   import Card from "$lib/components/Card.svelte";
@@ -11,8 +11,7 @@
 
   const series = [{ name: "events", color: "var(--series-1)" }];
   const count = $derived(data.detail?.daily.reduce((sum, row) => sum + row.count, 0) ?? 0);
-  const rows = (counts: { name: string; count: number }[]) =>
-    counts.map(({ name, count }) => ({ name, value: count }));
+  const rows = (counts: { name: string; count: number }[]) => counts.map(({ name, count }) => ({ name, value: count }));
   const columns = (numbers: NumberSummary) =>
     numbers.buckets.map(({ from, count, players }, i) => ({
       label: number(from),
@@ -52,7 +51,9 @@
         {#if numbers}
           <Card
             title={name}
-            note="Median {number(numbers.median)}, average {number(numbers.mean)}, from {number(numbers.min)} to {number(numbers.max)}."
+            note="Median {number(numbers.median)}, average {number(numbers.mean)}, from {number(
+              numbers.min,
+            )} to {number(numbers.max)}."
           >
             <ColumnChart label={name} by={name} columns={columns(numbers)} {series} />
           </Card>

@@ -30,7 +30,11 @@ pub async fn index(headers: HeaderMap) -> Response {
 
 /// A file, or a page of the dashboard: `/events` is `events.html`.
 pub async fn raw(Path(path): Path<String>, headers: HeaderMap) -> Response {
-    if find(&path).is_some() { serve(&path, &headers) } else { serve(&format!("{path}.html"), &headers) }
+    if find(&path).is_some() {
+        serve(&path, &headers)
+    } else {
+        serve(&format!("{path}.html"), &headers)
+    }
 }
 
 fn serve(path: &str, request: &HeaderMap) -> Response {
@@ -38,20 +42,34 @@ fn serve(path: &str, request: &HeaderMap) -> Response {
         return (StatusCode::NOT_FOUND, "404 page not found\n").into_response();
     };
     let mut headers = HeaderMap::new();
-    headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(mime_for(path)));
-    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static(mime_for(path)),
+    );
+    headers.insert(
+        header::X_CONTENT_TYPE_OPTIONS,
+        HeaderValue::from_static("nosniff"),
+    );
     headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
     headers.insert(header::VARY, HeaderValue::from_static("accept-encoding"));
 
     if path.starts_with("_app/immutable/") {
         // The name changes with the content, so a browser never has to ask again.
-        headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("public, max-age=31536000, immutable"));
+        headers.insert(
+            header::CACHE_CONTROL,
+            HeaderValue::from_static("public, max-age=31536000, immutable"),
+        );
     } else {
         headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
-        let hash: String = plain.metadata.sha256_hash()[..12].iter().map(|byte| format!("{byte:02x}")).collect();
+        let hash: String = plain.metadata.sha256_hash()[..12]
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
         // Weak: the compressed copy is not byte for byte the same.
         let etag = format!("W/\"{hash}\"");
-        let known = request.get(header::IF_NONE_MATCH).is_some_and(|value| value.as_bytes() == etag.as_bytes());
+        let known = request
+            .get(header::IF_NONE_MATCH)
+            .is_some_and(|value| value.as_bytes() == etag.as_bytes());
         if let Ok(etag) = HeaderValue::from_str(&etag) {
             headers.insert(header::ETAG, etag);
         }
@@ -60,9 +78,14 @@ fn serve(path: &str, request: &HeaderMap) -> Response {
         }
     }
 
-    let accepted = request.get(header::ACCEPT_ENCODING).and_then(|value| value.to_str().ok()).unwrap_or("");
+    let accepted = request
+        .get(header::ACCEPT_ENCODING)
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or("");
     for (encoding, ending) in [("br", "br"), ("gzip", "gz")] {
-        let accepts = accepted.split(',').any(|item| item.split(';').next().unwrap_or("").trim() == encoding);
+        let accepts = accepted
+            .split(',')
+            .any(|item| item.split(';').next().unwrap_or("").trim() == encoding);
         if accepts && let Some(file) = find(&format!("{path}.{ending}")) {
             headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static(encoding));
             return (headers, body(file)).into_response();
@@ -103,7 +126,13 @@ mod tests {
         assert_eq!(first.headers()[header::CACHE_CONTROL], "no-cache");
         let mut again = HeaderMap::new();
         again.insert(header::IF_NONE_MATCH, first.headers()[header::ETAG].clone());
-        assert_eq!(serve("index.html", &again).status(), StatusCode::NOT_MODIFIED);
-        assert_eq!(serve("missing.html", &again).status(), StatusCode::NOT_FOUND);
+        assert_eq!(
+            serve("index.html", &again).status(),
+            StatusCode::NOT_MODIFIED
+        );
+        assert_eq!(
+            serve("missing.html", &again).status(),
+            StatusCode::NOT_FOUND
+        );
     }
 }

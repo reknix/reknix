@@ -6,10 +6,10 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::PgConnection;
-use sqlx::{query_scalar, Connection};
+use sqlx::{Connection, query_scalar};
+use time::OffsetDateTime;
 use time::format_description::FormatItem;
 use time::macros::format_description;
-use time::OffsetDateTime;
 
 use crate::archive::Archive;
 use crate::config::DatabaseConfig;
@@ -38,7 +38,10 @@ impl Leader {
     /// `dsn` must reach Postgres directly: a transaction-mode pooler cannot
     /// hold a session lock.
     pub fn new(dsn: impl Into<String>) -> Self {
-        Self { dsn: dsn.into(), held: None }
+        Self {
+            dsn: dsn.into(),
+            held: None,
+        }
     }
 
     /// Whether this instance leads right now. Checks the connection that holds
@@ -96,7 +99,13 @@ impl Worker {
         interval: Duration,
         db: &DatabaseConfig,
     ) -> Self {
-        Self { store, archive, retention, interval, leader: Leader::new(db.migration_dsn()) }
+        Self {
+            store,
+            archive,
+            retention,
+            interval,
+            leader: Leader::new(db.migration_dsn()),
+        }
     }
 
     /// Spawns the maintenance loop and returns its join handle. Partitions are
@@ -107,7 +116,11 @@ impl Worker {
         mut shutdown: tokio::sync::broadcast::Receiver<()>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let period = if self.interval.is_zero() { DEFAULT_INTERVAL } else { self.interval };
+            let period = if self.interval.is_zero() {
+                DEFAULT_INTERVAL
+            } else {
+                self.interval
+            };
             let mut interval = tokio::time::interval(period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
             let mut first = true;
@@ -146,7 +159,10 @@ impl Worker {
         while self.prune_batch(cutoff).await {}
         match self.store.expire_sessions(cutoff.date()).await {
             Ok(0) => {}
-            Ok(days) => tracing::info!(days, "saved the totals of old days and deleted their sessions"),
+            Ok(days) => tracing::info!(
+                days,
+                "saved the totals of old days and deleted their sessions"
+            ),
             Err(err) => tracing::error!(%err, "failed deleting old sessions"),
         }
     }

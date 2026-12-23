@@ -8,7 +8,9 @@ use time::{Date, Duration, OffsetDateTime};
 
 use super::AnalyticsStore;
 use crate::insight::Summary;
-use crate::model::{DailyStat, DayCount, EventDetail, EventTypeCount, GameStats, PlayerShare, Retention};
+use crate::model::{
+    DailyStat, DayCount, EventDetail, EventTypeCount, GameStats, PlayerShare, Retention,
+};
 
 /// Saved totals cover the days whose sessions are deleted. A late event can add
 /// a session to such a day until the next cleanup, so both are added up.
@@ -96,7 +98,10 @@ fn range(days: i64) -> (Date, Date) {
 /// The same range as moments. It ends, because an event from a wrong clock can
 /// lie far in the future.
 fn instants((from, today): (Date, Date)) -> (OffsetDateTime, OffsetDateTime) {
-    (from.midnight().assume_utc(), today.midnight().assume_utc() + Duration::days(1))
+    (
+        from.midnight().assume_utc(),
+        today.midnight().assume_utc() + Duration::days(1),
+    )
 }
 
 impl AnalyticsStore {
@@ -106,8 +111,15 @@ impl AnalyticsStore {
             0 => Date::MIN.max(today - Duration::days(3650)),
             kept => today - Duration::days(kept),
         };
-        let daily = query_as::<_, DayRow>(DAYS_SQL).bind(game_id).bind(from).bind(today).fetch_all(&self.pool);
-        let active = query_as::<_, (i64, i64, i64)>(ACTIVE_SQL).bind(game_id).bind(today).fetch_one(&self.pool);
+        let daily = query_as::<_, DayRow>(DAYS_SQL)
+            .bind(game_id)
+            .bind(from)
+            .bind(today)
+            .fetch_all(&self.pool);
+        let active = query_as::<_, (i64, i64, i64)>(ACTIVE_SQL)
+            .bind(game_id)
+            .bind(today)
+            .fetch_one(&self.pool);
         let retention = query_as::<_, (i32, i64, i64)>(RETENTION_SQL)
             .bind(game_id)
             .bind(today)
@@ -119,11 +131,16 @@ impl AnalyticsStore {
             .bind(from)
             .bind(today)
             .fetch_all(&self.pool);
-        let (daily, active, retention, shares) = tokio::try_join!(daily, active, retention, shares)?;
+        let (daily, active, retention, shares) =
+            tokio::try_join!(daily, active, retention, shares)?;
 
         let share = |of_platform: bool| {
             let rows = shares.iter().filter(|row| row.0 == of_platform);
-            rows.map(|(_, name, players)| PlayerShare { name: name.clone(), players: *players }).collect()
+            rows.map(|(_, name, players)| PlayerShare {
+                name: name.clone(),
+                players: *players,
+            })
+            .collect()
         };
         Ok(GameStats {
             game_id: game_id.to_owned(),
@@ -134,7 +151,11 @@ impl AnalyticsStore {
             app_versions: share(false),
             retention: retention
                 .into_iter()
-                .map(|(day, players, returned)| Retention { day, players, returned })
+                .map(|(day, players, returned)| Retention {
+                    day,
+                    players,
+                    returned,
+                })
                 .collect(),
             daily_stats: daily
                 .into_iter()
@@ -151,15 +172,31 @@ impl AnalyticsStore {
     }
 
     /// Event types by how often they happened, most common first.
-    pub async fn get_event_types(&self, game_id: &str, days: i64) -> sqlx::Result<Vec<EventTypeCount>> {
+    pub async fn get_event_types(
+        &self,
+        game_id: &str,
+        days: i64,
+    ) -> sqlx::Result<Vec<EventTypeCount>> {
         let (from, until) = instants(range(days));
-        let rows: Vec<(String, i64)> =
-            query_as(EVENT_TYPES_SQL).bind(game_id).bind(from).bind(until).fetch_all(&self.pool).await?;
-        Ok(rows.into_iter().map(|(event_type, count)| EventTypeCount { event_type, count }).collect())
+        let rows: Vec<(String, i64)> = query_as(EVENT_TYPES_SQL)
+            .bind(game_id)
+            .bind(from)
+            .bind(until)
+            .fetch_all(&self.pool)
+            .await?;
+        Ok(rows
+            .into_iter()
+            .map(|(event_type, count)| EventTypeCount { event_type, count })
+            .collect())
     }
 
     /// One event type: how often per day, and what its params contain.
-    pub async fn get_event_detail(&self, game_id: &str, event_type: &str, days: i64) -> sqlx::Result<EventDetail> {
+    pub async fn get_event_detail(
+        &self,
+        game_id: &str,
+        event_type: &str,
+        days: i64,
+    ) -> sqlx::Result<EventDetail> {
         let (from, today) = range(days);
         let (start, end) = instants((from, today));
         let daily = query_as::<_, (Date, i64)>(EVENT_DAYS_SQL)
@@ -185,7 +222,13 @@ impl AnalyticsStore {
         let (daily, summary) = tokio::try_join!(daily, summary)?;
         Ok(EventDetail {
             event_type: event_type.to_owned(),
-            daily: daily.into_iter().map(|(day, count)| DayCount { date: day.to_string(), count }).collect(),
+            daily: daily
+                .into_iter()
+                .map(|(day, count)| DayCount {
+                    date: day.to_string(),
+                    count,
+                })
+                .collect(),
             sampled: summary.events(),
             params: summary.finish(),
         })

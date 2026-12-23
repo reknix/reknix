@@ -1,5 +1,5 @@
 {
-  "name": "@sw-analytics/web",
+  "name": "@reknix/web",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -11,7 +11,7 @@
     "test": "bun test"
   },
   "dependencies": {
-    "@sw-analytics/api-client": "workspace:*"
+    "@reknix/api-client": "workspace:*"
   },
   "devDependencies": {
     "@sveltejs/kit": "^2.0.0",

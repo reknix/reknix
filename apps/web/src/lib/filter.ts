@@ -1,4 +1,4 @@
-import type { Game } from "@sw-analytics/api-client";
+import type { Game } from "@reknix/api-client";
 
 // The filter lives in the address, so a view can be bookmarked and shared.
 export const RANGES = [7, 30, 90];

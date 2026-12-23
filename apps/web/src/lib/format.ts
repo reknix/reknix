@@ -1,4 +1,4 @@
-import type { NumberSummary } from "@sw-analytics/api-client";
+import type { NumberSummary } from "@reknix/api-client";
 
 const full = new Intl.NumberFormat("en", { maximumFractionDigits: 1 });
 const short = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });

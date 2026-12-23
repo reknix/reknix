@@ -1,4 +1,4 @@
-# SW Analytics — Decisions
+# reknix — Decisions
 
 Recorded architectural decisions and their rationale. Each entry captures the
 context, the decision, and why it was the right option — so future maintainers

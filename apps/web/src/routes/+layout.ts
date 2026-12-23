@@ -1,4 +1,4 @@
-import { ApiError, type Game } from "@sw-analytics/api-client";
+import { ApiError, type Game } from "@reknix/api-client";
 import { api, isSignedIn, signOut } from "$lib/session";
 import type { LayoutLoad } from "./$types";
 

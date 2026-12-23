@@ -63,7 +63,9 @@ async fn metrics_middleware(State(state): State<AppState>, req: Request, next: N
         .map(|matched| matched.as_str().to_owned())
         .unwrap_or_else(|| "unmatched".to_owned());
     let response = next.run(req).await;
-    state.metrics.note_request(&method, &route, response.status().as_u16());
+    state
+        .metrics
+        .note_request(&method, &route, response.status().as_u16());
     response
 }
 
@@ -79,7 +81,11 @@ async fn metrics_middleware(State(state): State<AppState>, req: Request, next: N
 )]
 pub async fn health(State(state): State<AppState>) -> Response {
     if state.store.is_healthy().await {
-        (StatusCode::OK, Json(Envelope::ok(json!({ "status": "ok" })))).into_response()
+        (
+            StatusCode::OK,
+            Json(Envelope::ok(json!({ "status": "ok" }))),
+        )
+            .into_response()
     } else {
         (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -110,15 +116,24 @@ pub fn router(state: AppState) -> axum::Router {
         .route("/stats", get(stats::get_stats))
         .route("/games/{game_id}/events", get(stats::latest_events))
         .route("/games/{game_id}/event-types", get(stats::event_types))
-        .route("/games/{game_id}/event-types/{event_type}", get(stats::event_detail))
+        .route(
+            "/games/{game_id}/event-types/{event_type}",
+            get(stats::event_detail),
+        )
         .route("/games/{game_id}/keys", post(games::create_key))
         .route("/games/{game_id}/keys/{key}", delete(games::delete_key))
         .route_layer(from_fn_with_state(state.cfg.clone(), require_admin));
     let api = axum::Router::new()
         .route("/events", post(ingest::ingest_events))
         .merge(admin)
-        .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(30)))
-        .layer(SetRequestIdLayer::new(HeaderName::from_static("x-request-id"), MakeRequestUuid));
+        .layer(TimeoutLayer::with_status_code(
+            StatusCode::GATEWAY_TIMEOUT,
+            Duration::from_secs(30),
+        ))
+        .layer(SetRequestIdLayer::new(
+            HeaderName::from_static("x-request-id"),
+            MakeRequestUuid,
+        ));
 
     axum::Router::new()
         .route("/health", get(health))

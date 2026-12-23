@@ -76,7 +76,10 @@ impl ApiError {
 
     /// 500 with a fixed, client-safe message.
     pub fn unprocessable(message: &'static str) -> Self {
-        ApiError { status: StatusCode::INTERNAL_SERVER_ERROR, message }
+        ApiError {
+            status: StatusCode::INTERNAL_SERVER_ERROR,
+            message,
+        }
     }
 }
 

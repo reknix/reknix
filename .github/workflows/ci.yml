@@ -13,6 +13,23 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - run: bun run format:check
+      - run: cargo fmt --check --manifest-path apps/api/Cargo.toml
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/api/target
+          key: lint-${{ hashFiles('apps/api/Cargo.lock') }}
+      - run: cargo clippy --locked --all-targets --manifest-path apps/api/Cargo.toml -- -D warnings
+
   test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -53,9 +70,9 @@ jobs:
           git diff --exit-code -- packages/api-client
       - name: Start the server
         run: |
-          cargo build --locked --manifest-path apps/api/Cargo.toml --bin sw-analytics-rs
+          cargo build --locked --manifest-path apps/api/Cargo.toml --bin reknix
           DATABASE_URL="$TEST_DATABASE_URL" ADMIN_KEY=read \
-            ./apps/api/target/debug/sw-analytics-rs > server.log 2>&1 &
+            ./apps/api/target/debug/reknix > server.log 2>&1 &
           curl --retry 30 --retry-delay 1 --retry-connrefused -fsS localhost:8080/health
           curl -fsS localhost:8080/ | grep -q _app
           curl -fsSI -H 'Accept-Encoding: br' localhost:8080/events | grep -qi 'content-encoding: br'

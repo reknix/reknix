@@ -109,7 +109,10 @@ impl Config {
                 migration_dsn: env_optional_string("MIGRATION_DATABASE_URL"),
                 max_open_conns: env_u32("DB_MAX_OPEN_CONNS", 25),
                 max_idle_conns: env_u32("DB_MAX_IDLE_CONNS", 10),
-                conn_max_lifetime: env_duration("DB_CONN_MAX_LIFETIME", Duration::from_secs(30 * 60)),
+                conn_max_lifetime: env_duration(
+                    "DB_CONN_MAX_LIFETIME",
+                    Duration::from_secs(30 * 60),
+                ),
                 event_retention_days: env_i64("EVENT_RETENTION_DAYS", 90),
             },
             storage: StorageConfig {
@@ -143,14 +146,18 @@ impl Config {
             return Err(ConfigError::new("DATABASE_URL is required"));
         }
         if !(1..=1000).contains(&self.database.max_open_conns) {
-            return Err(ConfigError::new("DB_MAX_OPEN_CONNS must be between 1 and 1000"));
+            return Err(ConfigError::new(
+                "DB_MAX_OPEN_CONNS must be between 1 and 1000",
+            ));
         }
         if self.server.max_body_bytes < 1024 {
             return Err(ConfigError::new("MAX_BODY_BYTES must be at least 1024"));
         }
         let auth = &self.auth;
         if !auth.admin_key.is_empty() && auth.admin_key == auth.api_key {
-            return Err(ConfigError::new("ADMIN_KEY must differ from API_KEY, which ships inside games"));
+            return Err(ConfigError::new(
+                "ADMIN_KEY must differ from API_KEY, which ships inside games",
+            ));
         }
         Ok(())
     }
@@ -165,7 +172,9 @@ pub struct ConfigError {
 
 impl ConfigError {
     fn new(message: impl Into<String>) -> Self {
-        Self { message: message.into() }
+        Self {
+            message: message.into(),
+        }
     }
 }
 
@@ -178,19 +187,31 @@ fn env_optional_string(key: &str) -> Option<String> {
 }
 
 fn env_u16(key: &str, fallback: u16) -> u16 {
-    env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(fallback)
+    env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(fallback)
 }
 
 fn env_u32(key: &str, fallback: u32) -> u32 {
-    env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(fallback)
+    env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(fallback)
 }
 
 fn env_usize(key: &str, fallback: usize) -> usize {
-    env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(fallback)
+    env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(fallback)
 }
 
 fn env_i64(key: &str, fallback: i64) -> i64 {
-    env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(fallback)
+    env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(fallback)
 }
 
 fn env_duration(key: &str, fallback: Duration) -> Duration {
@@ -201,7 +222,10 @@ fn env_duration(key: &str, fallback: Duration) -> Duration {
 }
 
 fn env_bool(key: &str, fallback: bool) -> bool {
-    env::var(key).ok().and_then(|v| v.parse().ok()).unwrap_or(fallback)
+    env::var(key)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(fallback)
 }
 
 /// Parses a Go-style duration (e.g. "30s", "5m", "1h", "15m30s").

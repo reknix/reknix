@@ -21,12 +21,14 @@ test:
 	cd apps/web && bun test
 
 lint:
-	cargo clippy --manifest-path apps/api/Cargo.toml -- -D warnings
-	cd apps/web && bunx biome check .
+	cargo fmt --check --manifest-path apps/api/Cargo.toml
+	cargo clippy --locked --all-targets --manifest-path apps/api/Cargo.toml -- -D warnings
+	bun run format:check
+	cd apps/web && bun run check
 
 fmt:
 	cargo fmt --manifest-path apps/api/Cargo.toml
-	cd apps/web && bunx biome format --write .
+	bun run format
 
 gen-api:
 	cd apps/api && cargo run --bin gen-openapi > ../../packages/api-client/openapi.json

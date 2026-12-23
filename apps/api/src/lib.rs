@@ -1,4 +1,4 @@
-//! SW Analytics (Rust) — library root.
+//! reknix — library root.
 //!
 //! The crate is split into a library (this file) plus the binary in
 //! `main.rs`. Exposing the modules from a library target lets integration

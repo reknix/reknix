@@ -1,4 +1,4 @@
-//! SW Analytics (Rust) — HTTP service entry point.
+//! reknix — HTTP service entry point.
 //!
 //! Wires configuration, the Postgres store, optional S3 archival, the
 //! retention worker and the HTTP router, then serves with graceful shutdown.
@@ -13,12 +13,12 @@ use tokio::sync::broadcast;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
-use sw_analytics_rs::archive::{Archive, NullArchive};
-use sw_analytics_rs::config::{Config, StorageConfig};
-use sw_analytics_rs::handler::{AppState, Limits, router};
-use sw_analytics_rs::metrics::Metrics;
-use sw_analytics_rs::store::AnalyticsStore;
-use sw_analytics_rs::worker::Worker;
+use reknix::archive::{Archive, NullArchive};
+use reknix::config::{Config, StorageConfig};
+use reknix::handler::{AppState, Limits, router};
+use reknix::metrics::Metrics;
+use reknix::store::AnalyticsStore;
+use reknix::worker::Worker;
 
 #[cfg(target_env = "musl")]
 #[global_allocator]
@@ -28,10 +28,12 @@ static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 async fn main() -> anyhow::Result<()> {
     let cfg = Config::from_env()?;
     init_tracing(&cfg);
-    info!(port = cfg.server.port, "sw-analytics-rs starting");
+    info!(port = cfg.server.port, "reknix starting");
 
     if !cfg.auth.api_key.is_empty() {
-        info!("API_KEY is set: it can write to every game. Remove it once each game has its own key");
+        info!(
+            "API_KEY is set: it can write to every game. Remove it once each game has its own key"
+        );
     }
     if cfg.auth.admin_key.is_empty() {
         warn!("ADMIN_KEY is not set: the dashboard and all read endpoints are closed");
@@ -63,19 +65,21 @@ async fn main() -> anyhow::Result<()> {
     );
     let worker_handle = worker.spawn(shutdown_tx.subscribe());
 
-    let app = router(state)
-        .layer(tower_http::catch_panic::CatchPanicLayer::new());
+    let app = router(state).layer(tower_http::catch_panic::CatchPanicLayer::new());
     let listener = TcpListener::bind(("0.0.0.0", cfg.server.port)).await?;
     let addr = listener.local_addr()?;
     info!(addr = %addr, "listening");
 
     let signal_tx = shutdown_tx.clone();
-    axum::serve(listener, app.into_make_service_with_connect_info::<SocketAddr>())
-        .with_graceful_shutdown(async move {
-            wait_for_shutdown_signal().await;
-            let _ = signal_tx.send(());
-        })
-        .await?;
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(async move {
+        wait_for_shutdown_signal().await;
+        let _ = signal_tx.send(());
+    })
+    .await?;
 
     let _ = worker_handle.await;
     info!("server stopped");
@@ -86,7 +90,7 @@ async fn main() -> anyhow::Result<()> {
 /// falls back to the null archive when it cannot connect.
 #[cfg(feature = "s3")]
 async fn resolve_archive(cfg: &StorageConfig) -> Arc<dyn Archive> {
-    use sw_analytics_rs::archive::S3Archive;
+    use reknix::archive::S3Archive;
     match S3Archive::new(cfg).await {
         Ok(archive) => Arc::new(archive),
         Err(err) => {
@@ -114,7 +118,8 @@ async fn wait_for_shutdown_signal() {
     let ctrl_c = tokio::signal::ctrl_c();
     #[cfg(unix)]
     let terminate = async {
-        if let Ok(mut sig) = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
         {
             sig.recv().await;
         }

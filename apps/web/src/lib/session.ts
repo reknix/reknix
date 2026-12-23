@@ -1,4 +1,4 @@
-import { createClient } from "@sw-analytics/api-client";
+import { createClient } from "@reknix/api-client";
 
 // Kept for this browser tab only.
 const KEY = "reknix-admin-key";

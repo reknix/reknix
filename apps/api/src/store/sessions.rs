@@ -64,8 +64,14 @@ pub(super) fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, S
         });
         // The first events of a session may come before the game knows its player.
         fill(&mut session.player_id, &event.player_id);
-        fill(&mut session.platform, event.platform.as_deref().unwrap_or(""));
-        fill(&mut session.app_version, event.app_version.as_deref().unwrap_or(""));
+        fill(
+            &mut session.platform,
+            event.platform.as_deref().unwrap_or(""),
+        );
+        fill(
+            &mut session.app_version,
+            event.app_version.as_deref().unwrap_or(""),
+        );
         session.started_at = session.started_at.min(at);
         session.ended_at = session.ended_at.max(at);
         session.events += 1;
@@ -84,8 +90,14 @@ impl AnalyticsStore {
     /// of each day stay.
     pub async fn expire_sessions(&self, before: Date) -> sqlx::Result<u64> {
         let mut tx = self.pool.begin().await?;
-        let days = query(EXPIRE_SESSIONS_SQL).bind(before).execute(&mut *tx).await?;
-        query(EXPIRE_PLAYERS_SQL).bind(before).execute(&mut *tx).await?;
+        let days = query(EXPIRE_SESSIONS_SQL)
+            .bind(before)
+            .execute(&mut *tx)
+            .await?;
+        query(EXPIRE_PLAYERS_SQL)
+            .bind(before)
+            .execute(&mut *tx)
+            .await?;
         tx.commit().await?;
         Ok(days.rows_affected())
     }
@@ -118,7 +130,10 @@ mod tests {
         let sessions = group(&events, NOW);
         assert_eq!(sessions.len(), 2);
         let session = &sessions["s"];
-        assert_eq!((session.events, session.ended_at - session.started_at), (2, Duration::minutes(30)));
+        assert_eq!(
+            (session.events, session.ended_at - session.started_at),
+            (2, Duration::minutes(30))
+        );
     }
 
     #[test]
@@ -130,7 +145,10 @@ mod tests {
             ("", "q", "2026-12-23T00:00:00Z"),
         ]);
         let ids: Vec<_> = group(&events, NOW).into_keys().collect();
-        assert_eq!(ids, ["day:p:2026-12-22", "day:p:2026-12-23", "day:q:2026-12-23"]);
+        assert_eq!(
+            ids,
+            ["day:p:2026-12-22", "day:p:2026-12-23", "day:q:2026-12-23"]
+        );
     }
 
     #[test]
@@ -138,12 +156,22 @@ mod tests {
         let at = "2026-12-23T11:00:00Z";
         let events = events(&[("s", "", at), ("s", "p", at), ("", "", at)]);
         let sessions = group(&events, NOW);
-        assert_eq!((sessions.len(), sessions["s"].player_id, sessions["s"].events), (1, "p", 2));
+        assert_eq!(
+            (
+                sessions.len(),
+                sessions["s"].player_id,
+                sessions["s"].events
+            ),
+            (1, "p", 2)
+        );
     }
 
     #[test]
     fn events_from_a_wrong_clock_make_no_session() {
-        let events = events(&[("a", "p", "1970-01-01T00:00:00Z"), ("b", "p", "2031-01-01T00:00:00Z")]);
+        let events = events(&[
+            ("a", "p", "1970-01-01T00:00:00Z"),
+            ("b", "p", "2031-01-01T00:00:00Z"),
+        ]);
         assert!(group(&events, NOW).is_empty());
     }
 }

@@ -1,4 +1,4 @@
-# SW Analytics — Monorepo Plan
+# reknix — Monorepo Plan
 
 ## Goal
 
@@ -8,9 +8,9 @@ OpenAPI contract. One source of truth for types, one build pipeline, one CI syst
 ## Repository Layout
 
 ```
-sw-analytics/
+reknix/
 ├── apps/
-│   ├── api/                  # Rust analytics server (current sw-analytics-rs, moved here)
+│   ├── api/                  # Rust analytics server (current reknix, moved here)
 │   └── web/                  # SvelteKit dashboard
 ├── packages/
 │   └── api-client/           # Generated TypeScript client from OpenAPI spec
@@ -96,8 +96,8 @@ The SvelteKit dashboard imports directly:
 
 ```svelte
 <script>
-  import type { GameStats } from "@sw-analytics/api-client";
-  import { client } from "@sw-analytics/api-client";
+  import type { GameStats } from "@reknix/api-client";
+  import { client } from "@reknix/api-client";
   const stats = await client.getStats({ game_id: "space_rogue" });
 </script>
 ```
@@ -137,7 +137,7 @@ lint:         # clippy + biome check
 
 | What                          | Location                        | Notes                                  |
 | ----------------------------- | ------------------------------- | -------------------------------------- |
-| Analytics API (Rust)          | `apps/api/`                     | Current sw-analytics-rs moved here     |
+| Analytics API (Rust)          | `apps/api/`                     | Current reknix moved here     |
 | Dashboard (SvelteKit)         | `apps/web/`                     | New — server-rendered admin UI         |
 | Generated TS types + client   | `packages/api-client/`          | Auto-generated, never hand-edit        |
 | SQL migrations                | `migrations/unified/`           | Shared, both apps read                 |
@@ -157,7 +157,7 @@ lint:         # clippy + biome check
 ## Migration path
 
 1. Create monorepo structure
-2. Move `sw-analytics-rs/` → `apps/api/`
+2. Move `reknix/` → `apps/api/`
 3. Add `utoipa` to Rust API (derive macros on model types)
 4. Create `gen-openapi` binary
 5. Scaffold SvelteKit app in `apps/web/`

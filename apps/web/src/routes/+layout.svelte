@@ -47,7 +47,8 @@
       <div class="filter">
         <nav aria-label="Period">
           {#each RANGES as days (days)}
-            <a href={change(page.url, { days })} aria-current={days === filter.days ? "true" : undefined}>{days} days</a>
+            <a href={change(page.url, { days })} aria-current={days === filter.days ? "true" : undefined}>{days} days</a
+            >
           {/each}
         </nav>
         <select

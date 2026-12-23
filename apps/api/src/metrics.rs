@@ -27,9 +27,17 @@ impl Metrics {
         )
         .expect("valid request counter labels");
         let registry = Registry::new();
-        registry.register(Box::new(events_total.clone())).expect("register event counter");
-        registry.register(Box::new(http_reqs.clone())).expect("register request counter");
-        Self { registry, events_total, http_reqs }
+        registry
+            .register(Box::new(events_total.clone()))
+            .expect("register event counter");
+        registry
+            .register(Box::new(http_reqs.clone()))
+            .expect("register request counter");
+        Self {
+            registry,
+            events_total,
+            http_reqs,
+        }
     }
 
     /// Records an ingested event batch.

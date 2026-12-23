@@ -1,4 +1,4 @@
-# SW Analytics RS — Architecture & Contract
+# reknix — Architecture & Contract
 
 ## Purpose
 

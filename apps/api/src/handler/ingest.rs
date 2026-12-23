@@ -15,8 +15,8 @@ use time::OffsetDateTime;
 use super::AppState;
 use crate::config::LimitConfig;
 use crate::error::{
-    ApiError, EMPTY_EVENTS, INVALID_BODY, INVALID_FIELD, MISSING_GAME_ID, TOO_MANY_EVENTS, TOO_MUCH_DATA,
-    UNAUTHORIZED, WRONG_GAME,
+    ApiError, EMPTY_EVENTS, INVALID_BODY, INVALID_FIELD, MISSING_GAME_ID, TOO_MANY_EVENTS,
+    TOO_MUCH_DATA, UNAUTHORIZED, WRONG_GAME,
 };
 use crate::limit::{Limiter, network};
 use crate::model::{Event, EventBatch, Response as Envelope};
@@ -30,7 +30,10 @@ pub struct Limits {
 
 impl Limits {
     pub fn new(cfg: &LimitConfig) -> Self {
-        Self { ip: Limiter::new(cfg.ip_kb), game: Limiter::new(cfg.game_kb) }
+        Self {
+            ip: Limiter::new(cfg.ip_kb),
+            game: Limiter::new(cfg.game_kb),
+        }
     }
 }
 
@@ -39,7 +42,8 @@ impl Limits {
 fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Option<IpAddr> {
     let forwarded = headers.get_all("x-forwarded-for").iter().next_back();
     if trust_proxy {
-        let last = forwarded.and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+        let last = forwarded
+            .and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
         return last.or(peer);
     }
     if forwarded.is_some() {
@@ -75,12 +79,13 @@ fn too_much_data(wait: u64) -> Response {
         ("x_game_key" = [])
     )
 )]
-pub async fn ingest_events(
-    State(state): State<AppState>,
-    req: axum::extract::Request,
-) -> Response {
+pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Request) -> Response {
     // Check the key first (before consuming the body)
-    let key = req.headers().get("x-game-key").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let key = req
+        .headers()
+        .get("x-game-key")
+        .and_then(|value| value.to_str().ok())
+        .unwrap_or_default();
     let shared = state.cfg.auth.api_key.as_bytes();
     let key_game = if !shared.is_empty() && bool::from(key.as_bytes().ct_eq(shared)) {
         None
@@ -94,11 +99,15 @@ pub async fn ingest_events(
             }
         }
     };
-    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|info| info.0.ip());
     let ip = client_ip(req.headers(), peer, state.cfg.limits.trust_proxy);
 
     // Extract body after auth check
-    let Ok(body) = axum::body::to_bytes(req.into_body(), state.cfg.server.max_body_bytes).await else {
+    let Ok(body) = axum::body::to_bytes(req.into_body(), state.cfg.server.max_body_bytes).await
+    else {
         return (
             StatusCode::PAYLOAD_TOO_LARGE,
             Json(Envelope::err("request body too large")),
@@ -126,7 +135,10 @@ pub async fn ingest_events(
     if batch.game_id.is_empty() {
         return MISSING_GAME_ID.into_response();
     }
-    if key_game.as_ref().is_some_and(|game_id| *game_id != batch.game_id) {
+    if key_game
+        .as_ref()
+        .is_some_and(|game_id| *game_id != batch.game_id)
+    {
         return WRONG_GAME.into_response();
     }
     if batch.events.is_empty() {
@@ -141,7 +153,11 @@ pub async fn ingest_events(
         return INVALID_FIELD.into_response();
     }
     let accepted = batch.events.len();
-    if let Err(wait) = state.limits.game.take(batch.game_id.clone(), kb, Instant::now()) {
+    if let Err(wait) = state
+        .limits
+        .game
+        .take(batch.game_id.clone(), kb, Instant::now())
+    {
         tracing::warn!(game_id = %batch.game_id, "over LIMIT_GAME_KB_PER_MINUTE; events refused");
         return too_much_data(wait);
     }
@@ -153,7 +169,11 @@ pub async fn ingest_events(
         tracing::error!(%err, game_id = %batch.game_id, "failed to register game");
         return ApiError::unprocessable("failed to register game").into_response();
     }
-    if let Err(err) = state.store.insert_events(&batch.game_id, &batch.events).await {
+    if let Err(err) = state
+        .store
+        .insert_events(&batch.game_id, &batch.events)
+        .await
+    {
         tracing::error!(err = %format!("{err:#}"), game_id = %batch.game_id, "failed to store events");
         return ApiError::unprocessable("failed to store events").into_response();
     }
@@ -199,7 +219,6 @@ fn roll_down(batch: &mut EventBatch, now: OffsetDateTime) {
         event.normalize(now);
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -289,7 +308,11 @@ mod tests {
         assert_eq!(event.player_id, "ev-player");
         assert_eq!(event.platform.as_deref(), Some("android"));
         assert_eq!(event.app_version.as_deref(), Some("9.9"));
-        assert_eq!(event.timestamp, Some(stamped), "existing timestamp preserved");
+        assert_eq!(
+            event.timestamp,
+            Some(stamped),
+            "existing timestamp preserved"
+        );
     }
 
     #[test]
@@ -333,6 +356,11 @@ mod tests {
         let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).expect("valid timestamp");
         roll_down(&mut batch, now);
 
-        assert!(batch.events.iter().all(|event| event.timestamp == Some(now)));
+        assert!(
+            batch
+                .events
+                .iter()
+                .all(|event| event.timestamp == Some(now))
+        );
     }
 }

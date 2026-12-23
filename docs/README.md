@@ -1,4 +1,4 @@
-# SW Analytics — Docs
+# reknix — Docs
 
 Index of project documentation. Each file covers one concern so content stays
 modular and navigable.
