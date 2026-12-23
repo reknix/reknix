@@ -155,7 +155,7 @@ func _on_response(result: int, status: int, _h: PackedStringArray, body: PackedB
 		push_warning("Reknix: %d events refused (%d): %s" % [count, status, message])
 		refused.emit(status, message)
 	else:
-		if status == 401:
+		if status in [401, 403]:
 			push_warning("Reknix: the server refused the game key. Check reknix/game_key.")
 		_wait_and_retry()
 		return

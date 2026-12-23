@@ -32,6 +32,12 @@ export function createClient(options: ClientOptions) {
 
     listGames: () => request<Response>("/api/v1/games"),
 
+    createKey: (gameId: string) =>
+      request<Response>(`/api/v1/games/${encodeURIComponent(gameId)}/keys`, { method: "POST" }),
+
+    deleteKey: (gameId: string, key: string) =>
+      request<Response>(`/api/v1/games/${encodeURIComponent(gameId)}/keys/${key}`, { method: "DELETE" }),
+
     getStats: (params: { game_id: string; days?: number }) => {
       const qs = new URLSearchParams({ game_id: params.game_id });
       if (params.days) qs.set("days", String(params.days));

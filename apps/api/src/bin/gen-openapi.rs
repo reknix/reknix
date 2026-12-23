@@ -24,6 +24,8 @@ impl Modify for Keys {
     paths(
         sw_analytics_rs::handler::health,
         sw_analytics_rs::handler::list_games,
+        sw_analytics_rs::handler::create_key,
+        sw_analytics_rs::handler::delete_key,
         sw_analytics_rs::handler::get_stats,
         sw_analytics_rs::handler::latest_events,
         sw_analytics_rs::handler::ingest_events,

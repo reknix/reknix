@@ -10,7 +10,7 @@ use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use sqlx::{Connection, PgConnection};
 use sw_analytics_rs::config::Config;
-use sw_analytics_rs::handler::{AppState, router};
+use sw_analytics_rs::handler::{AppState, Limits, router};
 use sw_analytics_rs::metrics::Metrics;
 use sw_analytics_rs::store::AnalyticsStore;
 use sw_analytics_rs::worker::Leader;
@@ -21,18 +21,23 @@ fn dsn() -> String {
 }
 
 async fn app(admin_key: &str) -> (axum::Router, Arc<AnalyticsStore>) {
+    app_with(admin_key, |_| {}).await
+}
+
+async fn app_with(admin_key: &str, change: impl FnOnce(&mut Config)) -> (axum::Router, Arc<AnalyticsStore>) {
     let mut cfg = Config::from_env().unwrap();
     cfg.database.dsn = dsn();
     cfg.database.migration_dsn = None;
     cfg.database.max_idle_conns = 1;
     cfg.auth.api_key = "write".into();
     cfg.auth.admin_key = admin_key.into();
+    change(&mut cfg);
     let cfg = Arc::new(cfg);
     let store = Arc::new(AnalyticsStore::connect(&cfg.database).await.unwrap());
     let (player_tx, _) = tokio::sync::mpsc::channel(8);
-    let state =
-        AppState { store: store.clone(), cfg: cfg.clone(), metrics: Metrics::new(), player_tx };
-    (router(cfg).with_state(state), store)
+    let limits = Arc::new(Limits::new(&cfg.limits));
+    let state = AppState { store: store.clone(), cfg, metrics: Metrics::new(), limits, player_tx };
+    (router(state), store)
 }
 
 async fn call(app: &axum::Router, req: Request<Body>) -> (StatusCode, Value) {
@@ -72,6 +77,103 @@ async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {
     let (_, stats) = call(&app, get("/api/v1/stats?game_id=t-flow", "Bearer read")).await;
     assert_eq!(stats["data"]["active_today"], 1);
     assert!(stats["data"]["total_events"].as_i64().unwrap() >= 2);
+}
+
+fn admin(method: &str, path: &str) -> Request<Body> {
+    Request::builder().method(method).uri(path).header("authorization", "Bearer read").body(Body::empty()).unwrap()
+}
+
+fn one_event(game_id: &str) -> Value {
+    json!({"game_id": game_id, "events": [{"event_type": "a"}]})
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn a_game_key_writes_to_its_own_game_until_it_is_deleted() {
+    // Without API_KEY only game keys work, and an empty key is not one.
+    let (app, _) = app_with("read", |cfg| cfg.auth.api_key.clear()).await;
+    assert_eq!(call(&app, post(one_event("t-keys"), "")).await.0, StatusCode::UNAUTHORIZED);
+
+    let mut keys = Vec::new();
+    for _ in 0..2 {
+        let (status, body) = call(&app, admin("POST", "/api/v1/games/t-keys/keys")).await;
+        assert_eq!(status, StatusCode::CREATED);
+        keys.push(body["data"]["key"].as_str().unwrap().to_owned());
+    }
+    for key in &keys {
+        assert_eq!(call(&app, post(one_event("t-keys"), key)).await.0, StatusCode::OK);
+        assert_eq!(call(&app, post(one_event("t-other"), key)).await.0, StatusCode::FORBIDDEN);
+        let read = get("/api/v1/games", &format!("Bearer {key}"));
+        assert_eq!(call(&app, read).await.0, StatusCode::UNAUTHORIZED);
+    }
+    let (_, games) = call(&app, admin("GET", "/api/v1/games")).await;
+    let game = games["data"].as_array().unwrap().iter().find(|game| game["game_id"] == "t-keys").unwrap();
+    assert!(keys.iter().all(|key| game["keys"].as_array().unwrap().contains(&json!(key))));
+
+    let path = format!("/api/v1/games/t-keys/keys/{}", keys[0]);
+    let wrong_game = format!("/api/v1/games/t-flow/keys/{}", keys[0]);
+    assert_eq!(call(&app, admin("DELETE", &wrong_game)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&app, admin("DELETE", &path)).await.0, StatusCode::OK);
+    assert_eq!(call(&app, admin("DELETE", &path)).await.0, StatusCode::NOT_FOUND);
+    assert_eq!(call(&app, post(one_event("t-keys"), &keys[0])).await.0, StatusCode::UNAUTHORIZED);
+    assert_eq!(call(&app, post(one_event("t-keys"), &keys[1])).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn a_new_key_works_on_the_other_instances_too() {
+    let (first, _) = app("read").await;
+    let (second, _) = app("read").await;
+    assert_eq!(call(&second, post(one_event("t-two"), "game_unknown")).await.0, StatusCode::UNAUTHORIZED);
+    let (_, body) = call(&first, admin("POST", "/api/v1/games/t-two/keys")).await;
+    tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
+    let key = body["data"]["key"].as_str().unwrap();
+    assert_eq!(call(&second, post(one_event("t-two"), key)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn keys_need_the_admin_key_and_a_plain_game_id() {
+    let (app, _) = app("read").await;
+    for auth in ["", "Bearer write"] {
+        let req = Request::post("/api/v1/games/t-keys/keys").header("authorization", auth).body(Body::empty()).unwrap();
+        assert_eq!(call(&app, req).await.0, StatusCode::UNAUTHORIZED);
+    }
+    for id in ["has%20space", "a%2Fb", "%00", &"x".repeat(65)] {
+        let req = admin("POST", &format!("/api/v1/games/{id}/keys"));
+        assert_eq!(call(&app, req).await.0, StatusCode::BAD_REQUEST, "{id}");
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn too_much_data_gets_a_429_with_the_time_to_wait() {
+    let from = |ip: &str, game: &str| {
+        let mut req = post(one_event(game), "write");
+        req.headers_mut().insert("x-forwarded-for", ip.parse().unwrap());
+        req
+    };
+    let (app, _) = app_with("read", |cfg| {
+        cfg.limits.ip_kb = 2;
+        cfg.limits.game_kb = 3;
+        cfg.limits.trust_proxy = true;
+    })
+    .await;
+    for _ in 0..2 {
+        assert_eq!(call(&app, from("203.0.113.1", "t-limit-a")).await.0, StatusCode::OK);
+    }
+    let res = app.clone().oneshot(from("203.0.113.1", "t-limit-b")).await.unwrap();
+    assert_eq!(res.status(), StatusCode::TOO_MANY_REQUESTS, "this address is over its limit");
+    assert!(res.headers()["retry-after"].to_str().unwrap().parse::<u64>().unwrap() >= 1);
+
+    assert_eq!(call(&app, from("203.0.113.2", "t-limit-a")).await.0, StatusCode::OK);
+    let (status, _) = call(&app, from("203.0.113.3", "t-limit-a")).await;
+    assert_eq!(status, StatusCode::TOO_MANY_REQUESTS, "this game is over its limit");
+    assert_eq!(call(&app, from("203.0.113.3", "t-limit-b")).await.0, StatusCode::OK);
+
+    let res = app.clone().oneshot(get("/metrics", "")).await.unwrap();
+    let text = String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
+    assert!(text.contains(r#"method="POST",route="/api/v1/events",status="429"} 2"#), "{text}");
 }
 
 #[tokio::test]

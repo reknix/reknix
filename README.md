@@ -65,19 +65,30 @@ Then ask your servers questions:
 ```
 $ curl -X POST localhost:8080/api/v1/events \
     -H 'content-type: application/json' \
-    -H "x-game-key: $API_KEY" \
+    -H "x-game-key: $GAME_KEY" \
     -d '{"game_id":"my-cool-game","session_id":"s-1","player_id":"p-1","events":[{"event_type":"level_start"}]}'
 
 $ curl -H "authorization: Bearer $ADMIN_KEY" \
     'localhost:8080/api/v1/stats?game_id=my-cool-game'
 ```
 
-There are two keys:
+There are two kinds of keys:
 
-- `API_KEY` lets a game **write** events. It ships inside the game, so it is not
-  a secret.
-- `ADMIN_KEY` opens the dashboard's data and every endpoint that **reads** it.
-  Keep it private. Without it, reading stays closed.
+- A **game key** can only **write** events, and only for its own game. It ships
+  inside the game, so it is not a secret. Add your game in the dashboard to get
+  one, or run
+  `curl -X POST -H "authorization: Bearer $ADMIN_KEY" localhost:8080/api/v1/games/my-cool-game/keys`.
+- `ADMIN_KEY` opens the dashboard's data, every endpoint that **reads** it, and
+  the game keys. Keep it private. Without it, all of that stays closed.
+
+A game can have several keys. To replace one, add a new key, release an update of
+the game, and delete the old key when few players still use it.
+
+Because anyone can take the key out of a game, the server also limits how much
+data it accepts: 2,000 KB per minute from one address and 20,000 KB per minute
+for one game. A batch over the limit gets a 429, and the game sends it again
+later. Change them with `LIMIT_IP_KB_PER_MINUTE` and `LIMIT_GAME_KB_PER_MINUTE`
+(0 is no limit).
 
 Everything speaks a shared JSON envelope (`{success, message, data, error}`),
 and the API contract is published as **OpenAPI 3.1** so the web dashboard and a
@@ -93,7 +104,8 @@ git clone https://github.com/reknix/reknix && cd reknix
 ```
 
 This creates random keys in `.env`, then starts reknix and PostgreSQL. Open
-`http://your-server:8080` and sign in with `ADMIN_KEY` from `.env`.
+`http://your-server:8080`, sign in with `ADMIN_KEY` from `.env`, and add your
+game to get its key.
 
 With a domain that points to the server, you get HTTPS too:
 
@@ -116,8 +128,7 @@ workspace, and PostgreSQL 18.
 # 1. Database
 export DATABASE_URL='postgres://analytics:analytics@localhost:5432/analytics?sslmode=disable'
 
-# 2. Two different random keys
-export API_KEY="$(openssl rand -hex 24)"     # goes into your games
+# 2. A random key
 export ADMIN_KEY="$(openssl rand -hex 24)"   # opens the dashboard; keep it private
 
 # 3. API server
@@ -151,8 +162,7 @@ docs/               Architecture · decisions · monorepo plan
 ## Status
 
 Early but working. Ingest, stats and the Godot add-on are tested against
-PostgreSQL 18 on every change. Not there yet: a key per game and
-rate limits. This is the **core, open-source** project; a hosted
+PostgreSQL 18 on every change. This is the **core, open-source** project; a hosted
 multi-tenant service is planned separately.
 
 ## License

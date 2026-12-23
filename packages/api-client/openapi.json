@@ -39,7 +39,17 @@
             }
           },
           "401": {
-            "description": "Unauthorized",
+            "description": "Game key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "The key belongs to another game",
             "content": {
               "application/json": {
                 "schema": {
@@ -60,6 +70,16 @@
           },
           "422": {
             "description": "Invalid body or missing fields",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "429": {
+            "description": "Too much data, wait for Retry-After seconds",
             "content": {
               "application/json": {
                 "schema": {
@@ -163,6 +183,129 @@
           },
           "504": {
             "description": "Query timed out",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
+      }
+    },
+    "/games/{game_id}/keys": {
+      "post": {
+        "tags": [
+          "games"
+        ],
+        "summary": "Creates a key that lets one game write its events, and the game when it is\nnew. Existing keys keep working.",
+        "operationId": "create_key",
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "path",
+            "description": "Letters, digits, '-', '_' or '.', at most 64",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "201": {
+            "description": "The new key, in data.key",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "Invalid game_id",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
+      }
+    },
+    "/games/{game_id}/keys/{key}": {
+      "delete": {
+        "tags": [
+          "games"
+        ],
+        "summary": "Deletes a key. Copies of the game that use it can no longer send events.",
+        "operationId": "delete_key",
+        "parameters": [
+          {
+            "name": "game_id",
+            "in": "path",
+            "description": "Game identifier",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "description": "The key to delete",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Key deleted",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "The game has no such key",
             "content": {
               "application/json": {
                 "schema": {
@@ -440,7 +583,8 @@
         "required": [
           "game_id",
           "name",
-          "created_at"
+          "created_at",
+          "keys"
         ],
         "properties": {
           "created_at": {
@@ -449,6 +593,13 @@
           },
           "game_id": {
             "type": "string"
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Keys that can write events for this game."
           },
           "name": {
             "type": "string"

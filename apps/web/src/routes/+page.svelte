@@ -52,26 +52,54 @@
     await loadStats(gameId);
   }
 
-  $effect(() => {
-    if (!adminKey) return;
-    const api = client;
-    (async () => {
-      error = null;
-      try {
-        const res = await api.listGames();
-        if (!res.success) throw new Error(res.error ?? res.message ?? "Request failed");
-        games = (res.data as Game[]) ?? [];
-        if (games.length > 0) {
-          await selectGame(games[0].game_id);
-        } else {
-          loading = false;
-        }
-      } catch (e) {
-        error = e instanceof Error ? e.message : String(e);
+  async function loadGames(api: typeof client, select?: string) {
+    error = null;
+    try {
+      const res = await api.listGames();
+      if (!res.success) throw new Error(res.error ?? res.message ?? "Request failed");
+      games = (res.data as Game[]) ?? [];
+      const gameId = select ?? games[0]?.game_id;
+      if (gameId) {
+        await selectGame(gameId);
+      } else {
         loading = false;
       }
-    })();
+    } catch (e) {
+      error = e instanceof Error ? e.message : String(e);
+      loading = false;
+    }
+  }
+
+  $effect(() => {
+    if (adminKey) loadGames(client);
   });
+
+  let newGameId = $state("");
+  let keyError = $state<string | null>(null);
+  const selectedGame = $derived(games.find((game) => game.game_id === selectedGameId));
+
+  async function changeKeys(gameId: string, change: () => Promise<unknown>) {
+    keyError = null;
+    try {
+      await change();
+      await loadGames(client, gameId);
+    } catch (e) {
+      keyError = e instanceof Error ? e.message : String(e);
+    }
+  }
+
+  async function addGame(event: SubmitEvent) {
+    event.preventDefault();
+    const gameId = newGameId;
+    await changeKeys(gameId, () => client.createKey(gameId));
+    if (!keyError) newGameId = "";
+  }
+
+  function deleteKey(gameId: string, key: string) {
+    if (confirm(`Delete ${key}? Copies of ${gameId} that use it can no longer send events.`)) {
+      changeKeys(gameId, () => client.deleteKey(gameId, key));
+    }
+  }
 </script>
 
 <h1>reknix dashboard</h1>
@@ -97,6 +125,32 @@
       {/each}
     </select>
   </label>
+{/if}
+
+{#if adminKey && !error}
+  <form onsubmit={addGame}>
+    <label>
+      Add a game:
+      <input bind:value={newGameId} placeholder="my-game" pattern="[A-Za-z0-9._\-]+" maxlength="64" required />
+    </label>
+    <button>Add</button>
+  </form>
+
+  {#if selectedGame}
+    <h2>Keys for {selectedGame.game_id}</h2>
+    <p>Put one in your game. It can only write events for this game.</p>
+    <ul>
+      {#each selectedGame.keys as key (key)}
+        <li><code>{key}</code> <button onclick={() => deleteKey(selectedGame.game_id, key)}>Delete</button></li>
+      {:else}
+        <li>No key yet.</li>
+      {/each}
+    </ul>
+    <button onclick={() => changeKeys(selectedGame.game_id, () => client.createKey(selectedGame.game_id))}>
+      New key
+    </button>
+  {/if}
+  {#if keyError}<p class="error">Error: {keyError}</p>{/if}
 {/if}
 
 {#if !adminKey}

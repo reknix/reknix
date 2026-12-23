@@ -11,8 +11,13 @@ services:
         condition: service_healthy
     environment:
       DATABASE_URL: postgres://reknix:${DB_PASSWORD:?run ./install.sh first}@db:5432/reknix?sslmode=disable
-      API_KEY: ${API_KEY:?run ./install.sh first}
       ADMIN_KEY: ${ADMIN_KEY:?run ./install.sh first}
+      # Optional: one key for every game. Each game can have its own instead.
+      API_KEY: ${API_KEY:-}
+      # The HTTPS service below is a proxy.
+      TRUST_PROXY: ${TRUST_PROXY:-${DOMAIN:+true}}
+      LIMIT_IP_KB_PER_MINUTE: ${LIMIT_IP_KB_PER_MINUTE:-2000}
+      LIMIT_GAME_KB_PER_MINUTE: ${LIMIT_GAME_KB_PER_MINUTE:-20000}
       EVENT_RETENTION_DAYS: ${EVENT_RETENTION_DAYS:-90}
       LOG_LEVEL: ${LOG_LEVEL:-info}
     ports:

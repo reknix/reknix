@@ -4,14 +4,15 @@
 //! player-profile drain.
 
 use std::collections::HashMap;
-use std::sync::Arc;
-use std::time::Duration;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::{Arc, Once};
+use std::time::{Duration, Instant};
 
-use axum::extract::{MatchedPath, Path, Query, Request, State};
-use axum::http::{header, HeaderName, StatusCode};
+use axum::extract::{ConnectInfo, MatchedPath, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, HeaderName, StatusCode};
 use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{delete, get, post};
 use axum::Json;
 use serde_json::json;
 use subtle::ConstantTimeEq;
@@ -21,11 +22,12 @@ use tower_http::compression::{CompressionLayer, CompressionLevel, DefaultPredica
 use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
 use tower_http::timeout::TimeoutLayer;
 
-use crate::config::Config;
+use crate::config::{Config, LimitConfig};
 use crate::error::{
-    ApiError, ADMIN_REQUIRED, EMPTY_EVENTS, INVALID_BODY, INVALID_FIELD, MISSING_GAME_ID, MISSING_STATS_GAME_ID,
-    TOO_MANY_EVENTS, UNAUTHORIZED,
+    ApiError, ADMIN_REQUIRED, EMPTY_EVENTS, INVALID_BODY, INVALID_FIELD, INVALID_GAME_ID, MISSING_GAME_ID,
+    MISSING_STATS_GAME_ID, TOO_MANY_EVENTS, TOO_MUCH_DATA, UNAUTHORIZED, UNKNOWN_KEY, WRONG_GAME,
 };
+use crate::limit::{network, Limiter};
 use crate::metrics::Metrics;
 use crate::model::{Event, EventBatch, Response as Envelope};
 use crate::store::AnalyticsStore;
@@ -47,8 +49,43 @@ pub struct AppState {
     pub store: Arc<AnalyticsStore>,
     pub cfg: Arc<Config>,
     pub metrics: Metrics,
+    pub limits: Arc<Limits>,
     /// Outbound queue for the background `upsert_player` drain.
     pub player_tx: tokio::sync::mpsc::Sender<PlayerUpdate>,
+}
+
+/// How much each address and each game may still send, in KB.
+#[derive(Debug)]
+pub struct Limits {
+    ip: Limiter<IpAddr>,
+    game: Limiter<String>,
+}
+
+impl Limits {
+    pub fn new(cfg: &LimitConfig) -> Self {
+        Self { ip: Limiter::new(cfg.ip_kb), game: Limiter::new(cfg.game_kb) }
+    }
+}
+
+/// The player's address. A proxy adds the address it saw at the end of
+/// `X-Forwarded-For`; anything before that comes from the player.
+fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Option<IpAddr> {
+    let forwarded = headers.get_all("x-forwarded-for").iter().next_back();
+    if trust_proxy {
+        let last = forwarded.and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
+        return last.or(peer);
+    }
+    if forwarded.is_some() {
+        static WARN: Once = Once::new();
+        WARN.call_once(|| {
+            tracing::warn!("requests come through a proxy: set TRUST_PROXY=true, or all players share one limit");
+        });
+    }
+    peer
+}
+
+fn too_much_data(wait: u64) -> Response {
+    ([(header::RETRY_AFTER, wait.to_string())], TOO_MUCH_DATA).into_response()
 }
 
 // Middleware ---------------------------------------------------------------
@@ -77,7 +114,7 @@ async fn metrics_middleware(State(state): State<AppState>, req: Request, next: N
         .extensions()
         .get::<MatchedPath>()
         .map(|matched| matched.as_str().to_owned())
-        .unwrap_or_else(|| req.uri().path().to_owned());
+        .unwrap_or_else(|| "unmatched".to_owned());
     let response = next.run(req).await;
     state.metrics.note_request(&method, &route, response.status().as_u16());
     response
@@ -138,6 +175,61 @@ pub async fn list_games(State(state): State<AppState>) -> Response {
         Err(err) => {
             tracing::error!(%err, "failed to list games");
             ApiError::unprocessable("failed to list games").into_response()
+        }
+    }
+}
+
+/// Creates a key that lets one game write its events, and the game when it is
+/// new. Existing keys keep working.
+#[utoipa::path(
+    post,
+    path = "/games/{game_id}/keys",
+    tag = "games",
+    params(("game_id" = String, Path, description = "Letters, digits, '-', '_' or '.', at most 64")),
+    responses(
+        (status = 201, description = "The new key, in data.key", body = Envelope),
+        (status = 400, description = "Invalid game_id", body = Envelope),
+        (status = 401, description = "Admin key missing or wrong", body = Envelope)
+    ),
+    security(("admin_key" = []))
+)]
+pub async fn create_key(State(state): State<AppState>, Path(game_id): Path<String>) -> Response {
+    let valid = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.');
+    if !(1..=64).contains(&game_id.len()) || !game_id.chars().all(valid) {
+        return INVALID_GAME_ID.into_response();
+    }
+    match state.store.create_key(&game_id).await {
+        Ok(key) => (StatusCode::CREATED, Json(Envelope::ok(json!({ "key": key })))).into_response(),
+        Err(err) => {
+            tracing::error!(%err, %game_id, "failed to create a key");
+            ApiError::internal().into_response()
+        }
+    }
+}
+
+/// Deletes a key. Copies of the game that use it can no longer send events.
+#[utoipa::path(
+    delete,
+    path = "/games/{game_id}/keys/{key}",
+    tag = "games",
+    params(
+        ("game_id" = String, Path, description = "Game identifier"),
+        ("key" = String, Path, description = "The key to delete")
+    ),
+    responses(
+        (status = 200, description = "Key deleted", body = Envelope),
+        (status = 401, description = "Admin key missing or wrong", body = Envelope),
+        (status = 404, description = "The game has no such key", body = Envelope)
+    ),
+    security(("admin_key" = []))
+)]
+pub async fn delete_key(State(state): State<AppState>, Path((game_id, key)): Path<(String, String)>) -> Response {
+    match state.store.delete_key(&game_id, &key).await {
+        Ok(true) => (StatusCode::OK, Json(Envelope::ok(json!({})))).into_response(),
+        Ok(false) => UNKNOWN_KEY.into_response(),
+        Err(err) => {
+            tracing::error!(%err, %game_id, "failed to delete a key");
+            ApiError::internal().into_response()
         }
     }
 }
@@ -235,8 +327,10 @@ pub async fn latest_events(
     request_body = EventBatch,
     responses(
         (status = 200, description = "Events accepted", body = Envelope),
-        (status = 401, description = "Unauthorized", body = Envelope),
+        (status = 401, description = "Game key missing or wrong", body = Envelope),
+        (status = 403, description = "The key belongs to another game", body = Envelope),
         (status = 413, description = "Payload too large", body = Envelope),
+        (status = 429, description = "Too much data, wait for Retry-After seconds", body = Envelope),
         (status = 422, description = "Invalid body or missing fields", body = Envelope)
     ),
     security(
@@ -247,17 +341,23 @@ pub async fn ingest_events(
     State(state): State<AppState>,
     req: axum::extract::Request,
 ) -> Response {
-    // Check API key first (before consuming the body)
-    if !state.cfg.auth.api_key.is_empty() {
-        let provided: &[u8] = match req.headers().get("x-game-key") {
-            Some(value) => value.as_bytes(),
-            None => &[],
-        };
-        let expected = state.cfg.auth.api_key.as_bytes();
-        if !bool::from(provided.ct_eq(expected)) {
-            return UNAUTHORIZED.into_response();
+    // Check the key first (before consuming the body)
+    let key = req.headers().get("x-game-key").and_then(|value| value.to_str().ok()).unwrap_or_default();
+    let shared = state.cfg.auth.api_key.as_bytes();
+    let key_game = if !shared.is_empty() && bool::from(key.as_bytes().ct_eq(shared)) {
+        None
+    } else {
+        match state.store.game_of_key(key).await {
+            Ok(Some(game_id)) => Some(game_id),
+            Ok(None) => return UNAUTHORIZED.into_response(),
+            Err(err) => {
+                tracing::error!(%err, "failed to check a game key");
+                return ApiError::internal().into_response();
+            }
         }
-    }
+    };
+    let peer = req.extensions().get::<ConnectInfo<SocketAddr>>().map(|info| info.0.ip());
+    let ip = client_ip(req.headers(), peer, state.cfg.limits.trust_proxy);
 
     // Extract body after auth check
     let Ok(body) = axum::body::to_bytes(req.into_body(), state.cfg.server.max_body_bytes).await else {
@@ -275,11 +375,21 @@ pub async fn ingest_events(
         )
             .into_response();
     }
+    // Small requests cost work too, so each counts as at least 1 KB.
+    let kb = (body.len() as f64 / 1024.0).max(1.0);
+    if let Some(ip) = ip
+        && let Err(wait) = state.limits.ip.take(network(ip), kb, Instant::now())
+    {
+        return too_much_data(wait);
+    }
     let Ok(mut batch) = serde_json::from_slice::<EventBatch>(&body) else {
         return INVALID_BODY.into_response();
     };
     if batch.game_id.is_empty() {
         return MISSING_GAME_ID.into_response();
+    }
+    if key_game.as_ref().is_some_and(|game_id| *game_id != batch.game_id) {
+        return WRONG_GAME.into_response();
     }
     if batch.events.is_empty() {
         return EMPTY_EVENTS.into_response();
@@ -293,8 +403,15 @@ pub async fn ingest_events(
         return INVALID_FIELD.into_response();
     }
     let accepted = batch.events.len();
+    if let Err(wait) = state.limits.game.take(batch.game_id.clone(), kb, Instant::now()) {
+        tracing::warn!(game_id = %batch.game_id, "over LIMIT_GAME_KB_PER_MINUTE; events refused");
+        return too_much_data(wait);
+    }
 
-    if let Err(err) = state.store.ensure_game(&batch.game_id).await {
+    // A game with its own key exists already.
+    if key_game.is_none()
+        && let Err(err) = state.store.ensure_game(&batch.game_id).await
+    {
         tracing::error!(%err, game_id = %batch.game_id, "failed to register game");
         return ApiError::unprocessable("failed to register game").into_response();
     }
@@ -374,18 +491,18 @@ fn roll_down(batch: &mut EventBatch, now: OffsetDateTime) {
 
 // Router -------------------------------------------------------------------
 
-/// Builds the full application router. The store state is attached by the
-/// caller via `.with_state(AppState)`; the config is needed here for the gate
-/// on the read endpoints.
-pub fn router(cfg: Arc<Config>) -> axum::Router<AppState> {
-    let reads = axum::Router::new()
+/// Builds the full application router.
+pub fn router(state: AppState) -> axum::Router {
+    let admin = axum::Router::new()
         .route("/games", get(list_games))
         .route("/stats", get(get_stats))
         .route("/games/{game_id}/events", get(latest_events))
-        .route_layer(from_fn_with_state(cfg, require_admin));
+        .route("/games/{game_id}/keys", post(create_key))
+        .route("/games/{game_id}/keys/{key}", delete(delete_key))
+        .route_layer(from_fn_with_state(state.cfg.clone(), require_admin));
     let api = axum::Router::new()
         .route("/events", post(ingest_events))
-        .merge(reads)
+        .merge(admin)
         .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(30)))
         .layer(SetRequestIdLayer::new(HeaderName::from_static("x-request-id"), MakeRequestUuid));
 
@@ -395,11 +512,13 @@ pub fn router(cfg: Arc<Config>) -> axum::Router<AppState> {
         .route("/", get(web::index))
         .route("/{*path}", get(web::raw))
         .nest("/api/v1", api)
+        .layer(from_fn_with_state(state.clone(), metrics_middleware))
         .layer(
             CompressionLayer::new()
                 .quality(CompressionLevel::Fastest)
                 .compress_when(DefaultPredicate::new().and(SizeAbove::new(32))),
         )
+        .with_state(state)
 }
 
 // Background upkeep --------------------------------------------------------
@@ -448,6 +567,17 @@ pub fn spawn_player_drain(
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_trusted_proxy_names_the_player_and_only_its_own_entry_counts() {
+        let mut headers = HeaderMap::new();
+        let peer: Option<IpAddr> = "10.0.0.2".parse().ok();
+        assert_eq!(client_ip(&headers, peer, true), peer);
+        headers.insert("x-forwarded-for", "1.1.1.1, 203.0.113.7".parse().unwrap());
+        assert_eq!(client_ip(&headers, peer, false), peer);
+        assert_eq!(client_ip(&headers, peer, true), "203.0.113.7".parse().ok());
+        headers.append("x-forwarded-for", "not an address".parse().unwrap());
+        assert_eq!(client_ip(&headers, peer, true), peer);
+    }
 
     #[test]
     fn roll_down_fills_empty_event_fields_from_batch() {

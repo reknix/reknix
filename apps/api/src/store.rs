@@ -6,8 +6,9 @@
 //! decoded into a small `FromRow` struct (no `query!` macros, so no database
 //! connection is required at compile time).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use anyhow::Context;
 use serde_json::Value;
@@ -25,6 +26,29 @@ use crate::model::{DailyStat, Event, EventTypeCount, Game, GameStats};
 pub struct AnalyticsStore {
     pool: PgPool,
     known_games: RwLock<HashSet<String>>,
+    write_keys: tokio::sync::RwLock<WriteKeys>,
+}
+
+/// Every game key, kept in memory because each request needs one.
+#[derive(Debug, Default)]
+struct WriteKeys {
+    games: HashMap<String, String>,
+    loaded: Option<Instant>,
+}
+
+/// A key deleted through another instance keeps working for this long.
+const KEYS_MAX_AGE: Duration = Duration::from_secs(30);
+/// An unknown key may be new, so look again, but not for every bad request.
+const KEYS_MIN_AGE: Duration = Duration::from_secs(1);
+
+impl WriteKeys {
+    /// The game of `key`, or `None` when the answer is too old to trust.
+    fn find(&self, key: &str) -> Option<Option<String>> {
+        let age = self.loaded?.elapsed();
+        let game = self.games.get(key).cloned();
+        let max = if game.is_some() { KEYS_MAX_AGE } else { KEYS_MIN_AGE };
+        (age < max).then_some(game)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -36,7 +60,11 @@ const ENSURE_GAME_SQL: &str = "INSERT INTO games.game_registry (game_id) VALUES 
 
 /// Lists all known games, newest first.
 const LIST_GAMES_SQL: &str =
-    "SELECT game_id, name, created_at FROM games.game_registry ORDER BY created_at DESC;";
+    "SELECT g.game_id, g.name, g.created_at, ARRAY(SELECT k.key::text FROM games.write_keys k WHERE k.game_id = g.game_id ORDER BY k.created_at) AS keys FROM games.game_registry g ORDER BY g.created_at DESC;";
+
+const LIST_KEYS_SQL: &str = "SELECT key, game_id FROM games.write_keys;";
+const CREATE_KEY_SQL: &str = "INSERT INTO games.write_keys (key, game_id) VALUES ($1, $2);";
+const DELETE_KEY_SQL: &str = "DELETE FROM games.write_keys WHERE key = $1 AND game_id = $2;";
 
 /// Bulk-ingest statement; column order must match the COPY buffer writer.
 const COPY_EVENTS_SQL: &str = "COPY analytics.events (game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at) FROM STDIN;";
@@ -68,6 +96,7 @@ struct GameRow {
     game_id: String,
     name: String,
     created_at: OffsetDateTime,
+    keys: Vec<String>,
 }
 
 /// A full event row including the surrogate `id`.
@@ -151,6 +180,7 @@ impl AnalyticsStore {
         Ok(Self {
             pool,
             known_games: RwLock::new(HashSet::new()),
+            write_keys: Default::default(),
         })
     }
 
@@ -187,8 +217,44 @@ impl AnalyticsStore {
                 game_id: row.game_id,
                 name: row.name,
                 created_at: row.created_at,
+                keys: row.keys,
             })
             .collect())
+    }
+
+    // -----------------------------------------------------------------------
+    // Game keys
+    // -----------------------------------------------------------------------
+
+    /// The game that `key` can write to.
+    pub async fn game_of_key(&self, key: &str) -> sqlx::Result<Option<String>> {
+        if let Some(game) = self.write_keys.read().await.find(key) {
+            return Ok(game);
+        }
+        // One request reloads while the others wait here for its answer.
+        let mut keys = self.write_keys.write().await;
+        if let Some(game) = keys.find(key) {
+            return Ok(game);
+        }
+        let rows = query_as::<_, (String, String)>(LIST_KEYS_SQL).fetch_all(&self.pool).await?;
+        *keys = WriteKeys { games: rows.into_iter().collect(), loaded: Some(Instant::now()) };
+        Ok(keys.games.get(key).cloned())
+    }
+
+    /// Adds a key to a game, and the game itself when it is new.
+    pub async fn create_key(&self, game_id: &str) -> sqlx::Result<String> {
+        let key = format!("game_{}", uuid::Uuid::new_v4().simple());
+        self.ensure_game(game_id).await?;
+        query(CREATE_KEY_SQL).bind(&key).bind(game_id).execute(&self.pool).await?;
+        self.write_keys.write().await.loaded = None;
+        Ok(key)
+    }
+
+    /// Returns whether the game had this key.
+    pub async fn delete_key(&self, game_id: &str, key: &str) -> sqlx::Result<bool> {
+        let done = query(DELETE_KEY_SQL).bind(key).bind(game_id).execute(&self.pool).await?;
+        self.write_keys.write().await.loaded = None;
+        Ok(done.rows_affected() > 0)
     }
 
     // -----------------------------------------------------------------------
