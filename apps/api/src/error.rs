@@ -61,7 +61,7 @@ pub const ADMIN_REQUIRED: ApiError = ApiError {
 };
 pub const INVALID_FIELD: ApiError = ApiError {
     status: StatusCode::BAD_REQUEST,
-    message: "a field is empty, too long or contains a NUL character",
+    message: "an event has an empty, too long or invalid field",
 };
 pub const UNKNOWN: ApiError = ApiError {
     status: StatusCode::INTERNAL_SERVER_ERROR,

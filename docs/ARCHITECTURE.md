@@ -60,8 +60,8 @@ memory and reads them again every 30 seconds, so a key deleted through one
 instance stops working on the others within that time. The limits are also kept
 in memory, so each instance counts on its own.
 
-An event with an empty type, a too long field or a NUL character gets a 400 for
-the whole batch.
+An event with an empty type, a too long field, params over 8 KB, an impossible
+date or a NUL character gets a 400 for the whole batch.
 
 ## Game SDKs
 
@@ -78,7 +78,8 @@ the whole batch.
   events) with one statement per batch, and `players` only when a player is new
   or plays on a new day. A failed batch stores nothing.
 - Events more than 90 days old or one day in the future are stored but make no
-  session: that device has a wrong clock.
+  session: that device has a wrong clock. Events without a player and a session
+  id make none either.
 - The batch-level fields in `EventBatch` are rolled down onto every event in
   the handler before insert.
 

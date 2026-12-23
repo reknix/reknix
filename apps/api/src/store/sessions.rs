@@ -37,7 +37,10 @@ SELECT $1, * FROM batch
 ON CONFLICT (game_id, session_id) DO UPDATE
 SET started_at = LEAST(s.started_at, EXCLUDED.started_at),
     ended_at = GREATEST(s.ended_at, EXCLUDED.ended_at),
-    events = s.events + EXCLUDED.events";
+    events = s.events + EXCLUDED.events,
+    player_id = COALESCE(NULLIF(s.player_id, ''), EXCLUDED.player_id),
+    platform = COALESCE(NULLIF(s.platform, ''), EXCLUDED.platform),
+    app_version = COALESCE(NULLIF(s.app_version, ''), EXCLUDED.app_version)";
 
 /// Deletes old sessions and keeps their totals, in one statement so that no
 /// session is lost or counted twice.
@@ -71,12 +74,13 @@ struct Session<'a> {
 }
 
 /// Groups events by session. A client without sessions gets one per player and
-/// day. The map is sorted, so two batches never lock rows in opposite order.
+/// day; an event with neither belongs to no session. The map is sorted, so two batches never lock rows in opposite order.
 fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, Session<'_>> {
     let mut sessions = BTreeMap::new();
     for event in events {
         let at = event.timestamp.unwrap_or(now).to_offset(UtcOffset::UTC);
-        if at < now - OLDEST || at > now + NEWEST {
+        let nobody = event.session_id.is_empty() && event.player_id.is_empty();
+        if nobody || at < now - OLDEST || at > now + NEWEST {
             continue;
         }
         let id = if event.session_id.is_empty() {
@@ -85,18 +89,28 @@ fn group(events: &[Event], now: OffsetDateTime) -> BTreeMap<String, Session<'_>>
             event.session_id.clone()
         };
         let session = sessions.entry(id).or_insert(Session {
-            player_id: &event.player_id,
+            player_id: "",
             started_at: at,
             ended_at: at,
             events: 0,
-            platform: event.platform.as_deref().unwrap_or(""),
-            app_version: event.app_version.as_deref().unwrap_or(""),
+            platform: "",
+            app_version: "",
         });
+        // The first events of a session may come before the game knows its player.
+        fill(&mut session.player_id, &event.player_id);
+        fill(&mut session.platform, event.platform.as_deref().unwrap_or(""));
+        fill(&mut session.app_version, event.app_version.as_deref().unwrap_or(""));
         session.started_at = session.started_at.min(at);
         session.ended_at = session.ended_at.max(at);
         session.events += 1;
     }
     sessions
+}
+
+fn fill<'a>(field: &mut &'a str, value: &'a str) {
+    if field.is_empty() {
+        *field = value;
+    }
 }
 
 pub(super) async fn record(db: &mut PgConnection, game_id: &str, events: &[Event]) -> sqlx::Result<()> {
@@ -172,6 +186,14 @@ mod tests {
         ]);
         let ids: Vec<_> = group(&events, NOW).into_keys().collect();
         assert_eq!(ids, ["day:p:2026-12-22", "day:p:2026-12-23", "day:q:2026-12-23"]);
+    }
+
+    #[test]
+    fn a_player_known_later_belongs_to_the_whole_session() {
+        let at = "2026-12-23T11:00:00Z";
+        let events = events(&[("s", "", at), ("s", "p", at), ("", "", at)]);
+        let sessions = group(&events, NOW);
+        assert_eq!((sessions.len(), sessions["s"].player_id, sessions["s"].events), (1, "p", 2));
     }
 
     #[test]

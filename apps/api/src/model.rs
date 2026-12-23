@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use time::OffsetDateTime;
+use time::{OffsetDateTime, UtcOffset};
 use utoipa::ToSchema;
 
 fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<Option<OffsetDateTime>, D::Error>
@@ -98,13 +98,36 @@ impl Event {
             && opt(&self.app_version, 32)
             && opt(&self.os_version, 64)
             && opt(&self.country, 8)
-            && self.params.as_ref().is_none_or(no_nul)
+            && self.params.as_ref().is_none_or(|params| no_nul(params) && json_size(params) <= MAX_PARAMS_BYTES)
+            // A browser drops these from an address, so the dashboard could not open them.
+            && self.event_type != "."
+            && self.event_type != ".."
+            && self.timestamp.is_none_or(|at| at.checked_to_offset(UtcOffset::UTC).is_some_and(|at| at.year() > 0))
     }
 
     /// `params` defaults to `{}` when absent.
     pub fn params_or_default(&self) -> Value {
         self.params.clone().unwrap_or_else(|| Value::Object(Default::default()))
     }
+}
+
+/// Keeps the event pages fast: they read thousands of events at once.
+const MAX_PARAMS_BYTES: usize = 8 * 1024;
+
+/// The size as JSON, counted without building the text.
+fn json_size(value: &Value) -> usize {
+    struct Counter(usize);
+    impl std::io::Write for Counter {
+        fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+            self.0 += bytes.len();
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut counter = Counter(0);
+    serde_json::to_writer(&mut counter, value).map_or(usize::MAX, |()| counter.0)
 }
 
 /// PostgreSQL's `jsonb` cannot store a NUL character.

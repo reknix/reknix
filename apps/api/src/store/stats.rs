@@ -55,12 +55,15 @@ LEFT JOIN analytics.players p
 GROUP BY n.day ORDER BY n.day";
 
 const SHARES_SQL: &str = "
-SELECT GROUPING(platform) = 0, COALESCE(platform, app_version), COUNT(DISTINCT player_id) AS players
-FROM analytics.sessions WHERE game_id = $1 AND day BETWEEN $2 AND $3 AND player_id <> ''
-GROUP BY GROUPING SETS ((platform), (app_version)) ORDER BY players DESC";
-const MAX_SHARES: usize = 8;
+SELECT of_platform, name, players FROM (
+    SELECT GROUPING(platform) = 0 AS of_platform, COALESCE(platform, app_version) AS name,
+           COUNT(DISTINCT player_id) AS players,
+           ROW_NUMBER() OVER (PARTITION BY GROUPING(platform) ORDER BY COUNT(DISTINCT player_id) DESC) AS place
+    FROM analytics.sessions WHERE game_id = $1 AND day BETWEEN $2 AND $3 AND player_id <> ''
+    GROUP BY GROUPING SETS ((platform), (app_version))
+) s WHERE place <= 8 ORDER BY players DESC, name";
 
-const EVENT_TYPES_SQL: &str = "SELECT event_type, COUNT(*) AS count FROM analytics.events WHERE game_id = $1 AND created_at >= $2 GROUP BY event_type ORDER BY count DESC, event_type LIMIT 100";
+const EVENT_TYPES_SQL: &str = "SELECT event_type, COUNT(*) AS count FROM analytics.events WHERE game_id = $1 AND created_at >= $2 AND created_at < $3 GROUP BY event_type ORDER BY count DESC, event_type LIMIT 100";
 const EVENT_DAYS_SQL: &str = "
 SELECT d.day, COALESCE(c.count, 0)
 FROM (SELECT $3 + i AS day FROM generate_series(0, $4 - $3) AS i) d
@@ -70,7 +73,7 @@ LEFT JOIN (
       AND created_at >= $3::timestamp AT TIME ZONE 'UTC' AND created_at < ($4 + 1)::timestamp AT TIME ZONE 'UTC'
     GROUP BY 1
 ) c USING (day) ORDER BY d.day";
-const EVENT_SAMPLE_SQL: &str = "SELECT player_id, params FROM analytics.events WHERE game_id = $1 AND event_type = $2 AND created_at >= $3 ORDER BY created_at DESC LIMIT $4";
+const EVENT_SAMPLE_SQL: &str = "SELECT player_id, params FROM analytics.events WHERE game_id = $1 AND event_type = $2 AND created_at >= $3 AND created_at < $4 ORDER BY created_at DESC LIMIT $5";
 /// Enough for a stable picture, and a fixed cost however big the game gets.
 const EVENT_SAMPLE: i64 = 20_000;
 
@@ -88,6 +91,12 @@ struct DayRow {
 fn range(days: i64) -> (Date, Date) {
     let today = OffsetDateTime::now_utc().date();
     (today - Duration::days(days - 1), today)
+}
+
+/// The same range as moments. It ends, because an event from a wrong clock can
+/// lie far in the future.
+fn instants((from, today): (Date, Date)) -> (OffsetDateTime, OffsetDateTime) {
+    (from.midnight().assume_utc(), today.midnight().assume_utc() + Duration::days(1))
 }
 
 impl AnalyticsStore {
@@ -113,7 +122,7 @@ impl AnalyticsStore {
         let (daily, active, retention, shares) = tokio::try_join!(daily, active, retention, shares)?;
 
         let share = |of_platform: bool| {
-            let rows = shares.iter().filter(|row| row.0 == of_platform).take(MAX_SHARES);
+            let rows = shares.iter().filter(|row| row.0 == of_platform);
             rows.map(|(_, name, players)| PlayerShare { name: name.clone(), players: *players }).collect()
         };
         Ok(GameStats {
@@ -143,15 +152,16 @@ impl AnalyticsStore {
 
     /// Event types by how often they happened, most common first.
     pub async fn get_event_types(&self, game_id: &str, days: i64) -> sqlx::Result<Vec<EventTypeCount>> {
-        let from = range(days).0.midnight().assume_utc();
+        let (from, until) = instants(range(days));
         let rows: Vec<(String, i64)> =
-            query_as(EVENT_TYPES_SQL).bind(game_id).bind(from).fetch_all(&self.pool).await?;
+            query_as(EVENT_TYPES_SQL).bind(game_id).bind(from).bind(until).fetch_all(&self.pool).await?;
         Ok(rows.into_iter().map(|(event_type, count)| EventTypeCount { event_type, count }).collect())
     }
 
     /// One event type: how often per day, and what its params contain.
     pub async fn get_event_detail(&self, game_id: &str, event_type: &str, days: i64) -> sqlx::Result<EventDetail> {
         let (from, today) = range(days);
+        let (start, end) = instants((from, today));
         let daily = query_as::<_, (Date, i64)>(EVENT_DAYS_SQL)
             .bind(game_id)
             .bind(event_type)
@@ -163,7 +173,8 @@ impl AnalyticsStore {
             let mut rows = query_as::<_, (String, Value)>(EVENT_SAMPLE_SQL)
                 .bind(game_id)
                 .bind(event_type)
-                .bind(from.midnight().assume_utc())
+                .bind(start)
+                .bind(end)
                 .bind(EVENT_SAMPLE)
                 .fetch(&self.pool);
             while let Some((player_id, params)) = rows.try_next().await? {

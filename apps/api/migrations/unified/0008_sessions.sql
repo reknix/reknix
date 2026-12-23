@@ -20,9 +20,10 @@ CREATE TABLE analytics.sessions (
 INSERT INTO analytics.sessions (game_id, session_id, player_id, started_at, ended_at, events, platform, app_version)
 SELECT game_id,
        COALESCE(NULLIF(session_id, ''), 'day:' || player_id || ':' || to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD')),
-       MIN(player_id), MIN(created_at), MAX(created_at), COUNT(*), MAX(platform), MAX(app_version)
+       COALESCE(MIN(NULLIF(player_id, '')), ''), MIN(created_at), MAX(created_at), COUNT(*), MAX(platform), MAX(app_version)
 FROM analytics.events
-WHERE created_at BETWEEN now() - interval '90 days' AND now() + interval '1 day'
+WHERE created_at BETWEEN '2020-01-01Z' AND now() + interval '1 day'  -- not from a wrong clock
+  AND (session_id <> '' OR player_id <> '')
 GROUP BY 1, 2;
 
 CREATE INDEX idx_sessions_day ON analytics.sessions (game_id, day, player_id);
@@ -38,11 +39,14 @@ CREATE TABLE analytics.players (
     PRIMARY KEY (game_id, player_id)
 );
 INSERT INTO analytics.players
-SELECT s.game_id, s.player_id,
-       LEAST(MIN(s.day), MIN((o.first_seen AT TIME ZONE 'UTC')::date)), MAX(s.day)
-FROM analytics.sessions s
-LEFT JOIN analytics.players_old o USING (game_id, player_id)
-WHERE s.player_id <> ''
+SELECT game_id, player_id, MIN(first_day), MAX(last_day)
+FROM (
+    SELECT game_id, player_id, day AS first_day, day AS last_day FROM analytics.sessions
+    UNION ALL
+    SELECT game_id, player_id, (first_seen AT TIME ZONE 'UTC')::date, (last_seen AT TIME ZONE 'UTC')::date
+    FROM analytics.players_old
+) seen
+WHERE player_id <> ''
 GROUP BY 1, 2;
 DROP TABLE analytics.players_old;
 CREATE INDEX idx_players_first_day ON analytics.players (game_id, first_day);
