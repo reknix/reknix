@@ -51,7 +51,7 @@ impl Modify for Keys {
     modifiers(&Keys, &Enveloped),
     info(
         title = "reknix API",
-        version = "0.1.0",
+        version = env!("CARGO_PKG_VERSION"),
         description = "High-throughput analytics event ingestion and stats API"
     ),
     paths(
