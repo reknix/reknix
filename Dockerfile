@@ -20,7 +20,7 @@ RUN --mount=type=cache,target=/usr/local/cargo/registry \
     && cp apps/api/target/release/reknix /reknix
 
 # Alpine instead of an empty image: its wget runs the health check
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates
 COPY LICENSE /LICENSE
 COPY --from=api /reknix /usr/local/bin/reknix
