@@ -9,6 +9,7 @@ cargo build --release   # in this folder; the library is in target/release
 ```
 
 You get `reknix.dll`, `libreknix.so` or `libreknix.dylib`, a static library, and [`reknix.h`](reknix.h).
+Every change is tested on Linux and Windows, not on macOS.
 The static library also needs the system libraries that `cargo rustc --release --crate-type staticlib -- --print native-static-libs` lists.
 
 What your game does:

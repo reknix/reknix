@@ -120,7 +120,8 @@ jobs:
           # The system libraries a program needs next to the static library. To list them:
           # cargo rustc --release --crate-type staticlib -- --print native-static-libs
           - { os: ubuntu-latest, libs: "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" }
-          - { os: macos-latest, libs: "-lSystem -lc -lm" }
+          # Not macOS for now: GitHub often has no free Mac, and that blocked releases.
+          # To bring it back: { os: macos-latest, libs: "-lSystem -lc -lm" }
           - { os: windows-latest, libs: "kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib /defaultlib:msvcrt" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15

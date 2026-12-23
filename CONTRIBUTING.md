@@ -32,7 +32,7 @@ dashboard, and a game with events.
 
 On every pull request GitHub checks all of this, with the database tests. It also
 tests the Godot add-on (on Godot 4.4, and against a real server), the C library on
-Linux, Windows and macOS, the dashboard in a browser, and the Docker install (`tests/docker.sh`).
+Linux and Windows, the dashboard in a browser, and the Docker install (`tests/docker.sh`).
 
 ## Releases
 
