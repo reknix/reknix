@@ -17,8 +17,9 @@ use serde_json::json;
 use subtle::ConstantTimeEq;
 use tower_http::compression::predicate::{Predicate, SizeAbove};
 use tower_http::compression::{CompressionLayer, CompressionLevel, DefaultPredicate};
-use tower_http::request_id::{MakeRequestUuid, SetRequestIdLayer};
+use tower_http::request_id::{MakeRequestUuid, PropagateRequestIdLayer, SetRequestIdLayer};
 use tower_http::timeout::TimeoutLayer;
+use tower_http::trace::TraceLayer;
 
 use crate::config::Config;
 use crate::error::ADMIN_REQUIRED;
@@ -27,6 +28,8 @@ use crate::model::Response as Envelope;
 use crate::store::AnalyticsStore;
 use crate::web;
 pub use ingest::Limits;
+
+const REQUEST_ID: HeaderName = HeaderName::from_static("x-request-id");
 
 /// Shared application state threaded through every handler.
 #[derive(Debug, Clone)]
@@ -106,7 +109,21 @@ pub async fn health(State(state): State<AppState>) -> Response {
     }
 }
 
-/// Prometheus scrape endpoint.
+/// One span per request, so every log line of a request carries its id. The
+/// client can send the id, so its length is limited.
+fn request_span<B>(req: &axum::http::Request<B>) -> tracing::Span {
+    let id = req
+        .headers()
+        .get(&REQUEST_ID)
+        .and_then(|id| id.to_str().ok())
+        .and_then(|id| id.get(..id.len().min(64)))
+        .unwrap_or_default();
+    let route = req.extensions().get::<MatchedPath>();
+    tracing::info_span!("request", id, route = route.map(MatchedPath::as_str))
+}
+
+/// Prometheus scrape endpoint. Needs the admin key: it shows how busy the
+/// games are.
 async fn metrics_endpoint(State(state): State<AppState>) -> Response {
     (
         [(header::CONTENT_TYPE, "text/plain; charset=utf-8")],
@@ -136,14 +153,16 @@ pub fn router(state: AppState) -> axum::Router {
             StatusCode::GATEWAY_TIMEOUT,
             Duration::from_secs(30),
         ))
-        .layer(SetRequestIdLayer::new(
-            HeaderName::from_static("x-request-id"),
-            MakeRequestUuid,
-        ));
+        .layer(PropagateRequestIdLayer::new(REQUEST_ID))
+        .layer(TraceLayer::new_for_http().make_span_with(request_span))
+        .layer(SetRequestIdLayer::new(REQUEST_ID, MakeRequestUuid));
 
     axum::Router::new()
         .route("/health", get(health))
-        .route("/metrics", get(metrics_endpoint))
+        .route(
+            "/metrics",
+            get(metrics_endpoint).route_layer(from_fn_with_state(state.cfg.clone(), require_admin)),
+        )
         .route("/", get(web::index))
         .route("/{*path}", get(web::raw))
         .nest("/api/v1", api)

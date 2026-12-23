@@ -13,16 +13,25 @@ use std::time::Duration;
 
 use anyhow::Context;
 use sqlx::postgres::{PgPool, PgPoolOptions};
-use sqlx::{Connection, query};
+use sqlx::{Connection, Postgres, Transaction, query};
 
 use crate::config::DatabaseConfig;
+pub use events::OldEvents;
 use games::WriteKeys;
 
 const ENSURE_PARTITIONS_SQL: &str = "SELECT analytics.create_event_partition(((now() AT TIME ZONE 'UTC')::date + make_interval(months => i))::date) FROM generate_series(0, 3) AS i";
 
+/// Two dashboards at once. One page runs up to four queries together.
+const READERS: u32 = 8;
+/// How long a dashboard query may run.
+pub const READ_TIMEOUT: Duration = Duration::from_secs(12);
+
 #[derive(Debug)]
 pub struct AnalyticsStore {
     pool: PgPool,
+    /// For the dashboard. Its slow queries must not take the connections that
+    /// games need.
+    readers: PgPool,
     known_games: RwLock<HashSet<String>>,
     write_keys: tokio::sync::RwLock<WriteKeys>,
     /// Older events and sessions are deleted. 0 keeps them forever.
@@ -40,6 +49,12 @@ impl AnalyticsStore {
             .await
             .context("connect to postgres")?;
 
+        let readers = PgPoolOptions::default()
+            .max_connections(READERS)
+            .max_lifetime(cfg.conn_max_lifetime)
+            .connect_lazy(&cfg.dsn)
+            .context("read DATABASE_URL")?;
+
         // Migrations need a direct connection: a pooler cannot hold their lock.
         let migration_pool = PgPoolOptions::default()
             .max_connections(1)
@@ -56,6 +71,7 @@ impl AnalyticsStore {
 
         Ok(Self {
             pool,
+            readers,
             known_games: Default::default(),
             write_keys: Default::default(),
             retention_days: cfg.event_retention_days,
@@ -68,11 +84,26 @@ impl AnalyticsStore {
         Ok(())
     }
 
-    /// Cheap liveness probe: a real round trip to Postgres.
+    /// Starts a dashboard query. PostgreSQL itself stops it in time: when only
+    /// the server gives up, the query keeps running. `SET LOCAL` also works
+    /// through PgBouncer.
+    async fn reader(&self) -> sqlx::Result<Transaction<'static, Postgres>> {
+        let mut tx = self.readers.begin().await?;
+        let limit = READ_TIMEOUT.as_millis().to_string();
+        query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(limit)
+            .execute(&mut *tx)
+            .await?;
+        Ok(tx)
+    }
+
+    /// Cheap liveness probe: a real round trip to Postgres. It answers fast,
+    /// also when the database does not.
     pub async fn is_healthy(&self) -> bool {
-        match self.pool.acquire().await {
-            Ok(mut connection) => connection.ping().await.is_ok(),
-            Err(_) => false,
-        }
+        let ping = async { self.pool.acquire().await?.ping().await };
+        matches!(
+            tokio::time::timeout(Duration::from_secs(2), ping).await,
+            Ok(Ok(()))
+        )
     }
 }

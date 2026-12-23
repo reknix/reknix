@@ -24,6 +24,10 @@ TEST_DATABASE_URL=postgres://postgres:test@localhost:5432/postgres \
   cargo test --manifest-path apps/api/Cargo.toml -- --include-ignored
 ```
 
+The browser test, `bun run test:e2e` in `apps/web`, needs
+`bunx playwright install chromium`, a server with `ADMIN_KEY=read` that has the built
+dashboard, and a game with events.
+
 GitHub runs all of this on every pull request, together with the Godot add-on
 against a real server and the Docker install.
 

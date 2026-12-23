@@ -8,13 +8,16 @@ use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 
+use axum::response::IntoResponse;
 use tokio::net::TcpListener;
 use tokio::sync::broadcast;
+use tower_http::catch_panic::CatchPanicLayer;
 use tracing::{info, warn};
 use tracing_subscriber::EnvFilter;
 
 use reknix::archive::{Archive, NullArchive};
 use reknix::config::{Config, StorageConfig};
+use reknix::error::ApiError;
 use reknix::handler::{AppState, Limits, router};
 use reknix::metrics::Metrics;
 use reknix::store::AnalyticsStore;
@@ -44,8 +47,18 @@ async fn main() -> anyhow::Result<()> {
     let archive: Arc<dyn Archive> = if cfg.storage.endpoint.is_empty() {
         Arc::new(NullArchive)
     } else {
-        resolve_archive(&cfg.storage).await
+        resolve_archive(&cfg.storage).await?
     };
+
+    match cfg.database.event_retention_days {
+        0 => info!("events are kept forever"),
+        days if archive.is_null() => {
+            info!(days, "older events are deleted, without an archive");
+        }
+        days => {
+            info!(days, bucket = %cfg.storage.bucket, "older events are archived, then deleted")
+        }
+    }
 
     let (shutdown_tx, _) = broadcast::channel::<()>(2);
 
@@ -65,7 +78,9 @@ async fn main() -> anyhow::Result<()> {
     );
     let worker_handle = worker.spawn(shutdown_tx.subscribe());
 
-    let app = router(state).layer(tower_http::catch_panic::CatchPanicLayer::new());
+    let app = router(state).layer(CatchPanicLayer::custom(|_| {
+        ApiError::internal().into_response()
+    }));
     let listener = TcpListener::bind(("0.0.0.0", cfg.server.port)).await?;
     let addr = listener.local_addr()?;
     info!(addr = %addr, "listening");
@@ -86,25 +101,17 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-/// Builds a lightweight S3 archiver when the feature is compiled in; warns and
-/// falls back to the null archive when it cannot connect.
+/// Connects the archive. An error stops the start: without the archive, old
+/// events would be deleted for good.
 #[cfg(feature = "s3")]
-async fn resolve_archive(cfg: &StorageConfig) -> Arc<dyn Archive> {
-    use reknix::archive::S3Archive;
-    match S3Archive::new(cfg).await {
-        Ok(archive) => Arc::new(archive),
-        Err(err) => {
-            warn!(%err, "s3 storage unavailable; continuing without archival");
-            Arc::new(NullArchive)
-        }
-    }
+async fn resolve_archive(cfg: &StorageConfig) -> anyhow::Result<Arc<dyn Archive>> {
+    Ok(Arc::new(reknix::archive::S3Archive::new(cfg).await?))
 }
 
-/// Without the `s3` feature the storage endpoint is never used.
 #[cfg(not(feature = "s3"))]
-async fn resolve_archive(_cfg: &StorageConfig) -> Arc<dyn Archive> {
-    warn!("built without the 's3' feature; archival disabled");
-    Arc::new(NullArchive)
+#[allow(clippy::unused_async)]
+async fn resolve_archive(_cfg: &StorageConfig) -> anyhow::Result<Arc<dyn Archive>> {
+    anyhow::bail!("STORAGE_ENDPOINT is set, but this build has no 's3' feature")
 }
 
 /// Initializes the structured logger from `LOG_LEVEL` (default `info`).

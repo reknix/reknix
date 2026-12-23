@@ -34,7 +34,7 @@ pub async fn list_games(State(state): State<AppState>) -> Response {
         Ok(games) => (StatusCode::OK, Json(Envelope::ok(json!(games)))).into_response(),
         Err(err) => {
             tracing::error!(%err, "failed to list games");
-            ApiError::unprocessable("failed to list games").into_response()
+            ApiError::failed("failed to list games").into_response()
         }
     }
 }

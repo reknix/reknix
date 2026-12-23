@@ -3,7 +3,6 @@
 use std::collections::HashMap;
 use std::fmt::Display;
 use std::future::Future;
-use std::time::Duration;
 
 use axum::Json;
 use axum::extract::{Path, Query, State};
@@ -15,12 +14,13 @@ use serde_json::json;
 use super::AppState;
 use crate::error::{ApiError, MISSING_STATS_GAME_ID};
 use crate::model::{Event, EventDetail, EventTypeCount, GameStats, Response as Envelope};
+use crate::store::READ_TIMEOUT;
 
 type Params = Query<HashMap<String, String>>;
 
 /// Runs one query with a time limit and wraps its result.
 async fn answer<T: Serialize, E: Display>(query: impl Future<Output = Result<T, E>>) -> Response {
-    match tokio::time::timeout(Duration::from_secs(12), query).await {
+    match tokio::time::timeout(READ_TIMEOUT, query).await {
         Ok(Ok(data)) => Json(Envelope::ok(json!(data))).into_response(),
         Ok(Err(err)) => {
             tracing::error!(err = %format!("{err:#}"), "failed to read from the database");

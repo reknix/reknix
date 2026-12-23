@@ -111,26 +111,42 @@ impl AnalyticsStore {
             0 => Date::MIN.max(today - Duration::days(3650)),
             kept => today - Duration::days(kept),
         };
-        let daily = query_as::<_, DayRow>(DAYS_SQL)
-            .bind(game_id)
-            .bind(from)
-            .bind(today)
-            .fetch_all(&self.pool);
-        let active = query_as::<_, (i64, i64, i64)>(ACTIVE_SQL)
-            .bind(game_id)
-            .bind(today)
-            .fetch_one(&self.pool);
-        let retention = query_as::<_, (i32, i64, i64)>(RETENTION_SQL)
-            .bind(game_id)
-            .bind(today)
-            .bind(days as i32)
-            .bind(oldest)
-            .fetch_all(&self.pool);
-        let shares = query_as::<_, (bool, String, i64)>(SHARES_SQL)
-            .bind(game_id)
-            .bind(from)
-            .bind(today)
-            .fetch_all(&self.pool);
+        let daily = async {
+            let mut tx = self.reader().await?;
+            query_as::<_, DayRow>(DAYS_SQL)
+                .bind(game_id)
+                .bind(from)
+                .bind(today)
+                .fetch_all(&mut *tx)
+                .await
+        };
+        let active = async {
+            let mut tx = self.reader().await?;
+            query_as::<_, (i64, i64, i64)>(ACTIVE_SQL)
+                .bind(game_id)
+                .bind(today)
+                .fetch_one(&mut *tx)
+                .await
+        };
+        let retention = async {
+            let mut tx = self.reader().await?;
+            query_as::<_, (i32, i64, i64)>(RETENTION_SQL)
+                .bind(game_id)
+                .bind(today)
+                .bind(days as i32)
+                .bind(oldest)
+                .fetch_all(&mut *tx)
+                .await
+        };
+        let shares = async {
+            let mut tx = self.reader().await?;
+            query_as::<_, (bool, String, i64)>(SHARES_SQL)
+                .bind(game_id)
+                .bind(from)
+                .bind(today)
+                .fetch_all(&mut *tx)
+                .await
+        };
         let (daily, active, retention, shares) =
             tokio::try_join!(daily, active, retention, shares)?;
 
@@ -179,11 +195,12 @@ impl AnalyticsStore {
         days: i64,
     ) -> sqlx::Result<Vec<EventTypeCount>> {
         let (from, until) = instants(range(days));
+        let mut tx = self.reader().await?;
         let rows: Vec<(String, i64)> = query_as(EVENT_TYPES_SQL)
             .bind(game_id)
             .bind(from)
             .bind(until)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?;
         Ok(rows
             .into_iter()
@@ -200,21 +217,26 @@ impl AnalyticsStore {
     ) -> sqlx::Result<EventDetail> {
         let (from, today) = range(days);
         let (start, end) = instants((from, today));
-        let daily = query_as::<_, (Date, i64)>(EVENT_DAYS_SQL)
-            .bind(game_id)
-            .bind(event_type)
-            .bind(from)
-            .bind(today)
-            .fetch_all(&self.pool);
+        let daily = async {
+            let mut tx = self.reader().await?;
+            query_as::<_, (Date, i64)>(EVENT_DAYS_SQL)
+                .bind(game_id)
+                .bind(event_type)
+                .bind(from)
+                .bind(today)
+                .fetch_all(&mut *tx)
+                .await
+        };
         let summary = async {
             let mut summary = Summary::default();
+            let mut tx = self.reader().await?;
             let mut rows = query_as::<_, (String, Value)>(EVENT_SAMPLE_SQL)
                 .bind(game_id)
                 .bind(event_type)
                 .bind(start)
                 .bind(end)
                 .bind(EVENT_SAMPLE)
-                .fetch(&self.pool);
+                .fetch(&mut *tx);
             while let Some((player_id, params)) = rows.try_next().await? {
                 summary.add(player_id, &params);
             }

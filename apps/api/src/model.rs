@@ -5,7 +5,7 @@
 
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
-use time::{OffsetDateTime, UtcOffset};
+use time::{Duration, OffsetDateTime, UtcOffset};
 use utoipa::ToSchema;
 
 fn deserialize_timestamp<'de, D>(deserializer: D) -> Result<Option<OffsetDateTime>, D::Error>
@@ -83,10 +83,10 @@ pub struct Event {
 }
 
 impl Event {
-    /// Coerces empty optional fields and a missing timestamp to a concrete
-    /// value. Mirrors the roll-down in the Go handler.
+    /// Uses the server's time when the event has none, or one from a clock that
+    /// is far ahead. Such an event would stay the newest one and never expire.
     pub fn normalize(&mut self, now: OffsetDateTime) {
-        if self.timestamp.is_none() {
+        if self.timestamp.is_none_or(|at| at > now + MAX_AHEAD) {
             self.timestamp = Some(now);
         }
     }
@@ -114,6 +114,8 @@ impl Event {
     }
 }
 
+/// Players' clocks are often a little wrong.
+const MAX_AHEAD: Duration = Duration::days(1);
 /// Keeps the event pages fast: they read thousands of events at once.
 const MAX_PARAMS_BYTES: usize = 8 * 1024;
 

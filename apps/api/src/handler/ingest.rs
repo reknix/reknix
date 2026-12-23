@@ -18,30 +18,48 @@ use crate::error::{
     ApiError, EMPTY_EVENTS, INVALID_BODY, INVALID_FIELD, MISSING_GAME_ID, TOO_MANY_EVENTS,
     TOO_MUCH_DATA, UNAUTHORIZED, WRONG_GAME,
 };
-use crate::limit::{Limiter, network};
+use crate::limit::{DAY, HOUR, Limiter, MINUTE, network};
 use crate::model::{Event, EventBatch, Response as Envelope};
+
+/// An event takes at least this much room in the database, however short it is.
+const MIN_EVENT_KB: f64 = 0.5;
+/// Games that `API_KEY` may add per hour. It ships inside games, so anyone can
+/// use it to invent names.
+const NEW_GAMES_PER_HOUR: f64 = 20.0;
 
 /// How much each address and each game may still send, in KB.
 #[derive(Debug)]
 pub struct Limits {
     ip: Limiter<IpAddr>,
     game: Limiter<String>,
+    game_day: Limiter<String>,
+    new_games: Limiter<()>,
 }
 
 impl Limits {
     pub fn new(cfg: &LimitConfig) -> Self {
         Self {
-            ip: Limiter::new(cfg.ip_kb),
-            game: Limiter::new(cfg.game_kb),
+            ip: Limiter::new(cfg.ip_kb.into(), MINUTE),
+            game: Limiter::new(cfg.game_kb.into(), MINUTE),
+            game_day: Limiter::new(f64::from(cfg.game_mb_per_day) * 1024.0, DAY),
+            new_games: Limiter::new(NEW_GAMES_PER_HOUR, HOUR),
         }
     }
 }
 
 /// The player's address. A proxy adds the address it saw at the end of
-/// `X-Forwarded-For`; anything before that comes from the player.
-fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, trust_proxy: bool) -> Option<IpAddr> {
+/// `X-Forwarded-For`; anything before that comes from the player. With two
+/// proxies that is the first proxy, so its own header can be used instead.
+fn client_ip(headers: &HeaderMap, peer: Option<IpAddr>, cfg: &LimitConfig) -> Option<IpAddr> {
+    if let Some(name) = &cfg.client_ip_header
+        && let Some(ip) = headers
+            .get(name)
+            .and_then(|value| value.to_str().ok()?.trim().parse().ok())
+    {
+        return Some(ip);
+    }
     let forwarded = headers.get_all("x-forwarded-for").iter().next_back();
-    if trust_proxy {
+    if cfg.trust_proxy {
         let last = forwarded
             .and_then(|value| value.to_str().ok()?.rsplit(',').next()?.trim().parse().ok());
         return last.or(peer);
@@ -111,7 +129,7 @@ pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Re
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
         .map(|info| info.0.ip());
-    let ip = client_ip(req.headers(), peer, state.cfg.limits.trust_proxy);
+    let ip = client_ip(req.headers(), peer, &state.cfg.limits);
 
     // Extract body after auth check
     let Ok(body) = axum::body::to_bytes(req.into_body(), state.cfg.server.max_body_bytes).await
@@ -161,21 +179,39 @@ pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Re
         return INVALID_FIELD.into_response();
     }
     let accepted = batch.events.len();
-    if let Err(wait) = state
-        .limits
-        .game
-        .take(batch.game_id.clone(), kb, Instant::now())
+    let cost = kb.max(accepted as f64 * MIN_EVENT_KB);
+    if let Some(ip) = ip
+        && let Err(wait) = state.limits.ip.take(network(ip), cost - kb, Instant::now())
     {
-        tracing::warn!(game_id = %batch.game_id, "over LIMIT_GAME_KB_PER_MINUTE; events refused");
         return too_much_data(wait);
+    }
+    for (limiter, name) in [
+        (&state.limits.game, "LIMIT_GAME_KB_PER_MINUTE"),
+        (&state.limits.game_day, "LIMIT_GAME_MB_PER_DAY"),
+    ] {
+        if let Err(wait) = limiter.take(batch.game_id.clone(), cost, Instant::now()) {
+            tracing::warn!(game_id = %batch.game_id, "over {name}; events refused");
+            return too_much_data(wait);
+        }
     }
 
     // A game with its own key exists already.
-    if key_game.is_none()
-        && let Err(err) = state.store.ensure_game(&batch.game_id).await
-    {
-        tracing::error!(%err, game_id = %batch.game_id, "failed to register game");
-        return ApiError::unprocessable("failed to register game").into_response();
+    if key_game.is_none() {
+        let added = match state.store.game_exists(&batch.game_id).await {
+            Ok(true) => Ok(()),
+            Ok(false) => {
+                if let Err(wait) = state.limits.new_games.take((), 1.0, Instant::now()) {
+                    tracing::warn!("API_KEY added too many games in an hour; a new one is refused");
+                    return too_much_data(wait);
+                }
+                state.store.ensure_game(&batch.game_id).await
+            }
+            Err(err) => Err(err),
+        };
+        if let Err(err) = added {
+            tracing::error!(%err, game_id = %batch.game_id, "failed to register game");
+            return ApiError::failed("failed to register game").into_response();
+        }
     }
     if let Err(err) = state
         .store
@@ -183,7 +219,7 @@ pub async fn ingest_events(State(state): State<AppState>, req: axum::extract::Re
         .await
     {
         tracing::error!(err = %format!("{err:#}"), game_id = %batch.game_id, "failed to store events");
-        return ApiError::unprocessable("failed to store events").into_response();
+        return ApiError::failed("failed to store events").into_response();
     }
 
     state.metrics.note_events(accepted);
@@ -236,12 +272,44 @@ mod tests {
     fn only_a_trusted_proxy_names_the_player_and_only_its_own_entry_counts() {
         let mut headers = HeaderMap::new();
         let peer: Option<IpAddr> = "10.0.0.2".parse().ok();
-        assert_eq!(client_ip(&headers, peer, true), peer);
+        let cfg = |trust_proxy, client_ip_header| LimitConfig {
+            ip_kb: 0,
+            game_kb: 0,
+            game_mb_per_day: 0,
+            trust_proxy,
+            client_ip_header,
+        };
+        let (direct, proxy) = (cfg(false, None), cfg(true, None));
+        assert_eq!(client_ip(&headers, peer, &proxy), peer);
         headers.insert("x-forwarded-for", "1.1.1.1, 203.0.113.7".parse().unwrap());
-        assert_eq!(client_ip(&headers, peer, false), peer);
-        assert_eq!(client_ip(&headers, peer, true), "203.0.113.7".parse().ok());
+        assert_eq!(client_ip(&headers, peer, &direct), peer);
+        assert_eq!(
+            client_ip(&headers, peer, &proxy),
+            "203.0.113.7".parse().ok()
+        );
         headers.append("x-forwarded-for", "not an address".parse().unwrap());
-        assert_eq!(client_ip(&headers, peer, true), peer);
+        assert_eq!(client_ip(&headers, peer, &proxy), peer);
+
+        let cloudflare = cfg(true, Some("CF-Connecting-IP".parse().unwrap()));
+        assert_eq!(client_ip(&headers, peer, &cloudflare), peer);
+        headers.insert("cf-connecting-ip", "198.51.100.9".parse().unwrap());
+        assert_eq!(client_ip(&headers, peer, &proxy), peer);
+        assert_eq!(
+            client_ip(&headers, peer, &cloudflare),
+            "198.51.100.9".parse().ok()
+        );
+    }
+
+    #[test]
+    fn a_time_far_ahead_becomes_the_servers_time() {
+        let now = OffsetDateTime::from_unix_timestamp(1_700_000_000).unwrap();
+        for (hours_ahead, kept) in [(-10_000, true), (23, true), (25, false)] {
+            let at = now + time::Duration::hours(hours_ahead);
+            let mut event: Event = serde_json::from_value(json!({"event_type": "a"})).unwrap();
+            event.timestamp = Some(at);
+            event.normalize(now);
+            assert_eq!(event.timestamp, Some(if kept { at } else { now }));
+        }
     }
 
     #[test]
