@@ -135,6 +135,7 @@ Add a line to `.env`, then run `docker compose up -d`.
 | Setting | Default | What it does |
 | ------- | ------- | ------------ |
 | `LISTEN` | `127.0.0.1:8080` | Where port 8080 is open. An install without this line opens it to everyone |
+| `ALLOWED_ORIGINS` | empty | Websites whose games may send events, see below |
 | `EVENT_RETENTION_DAYS` | `90` | Older events are deleted. `0` keeps them forever |
 | `LIMIT_IP_KB_PER_MINUTE` | `2000` | Event data from one address. `0` is no limit |
 | `LIMIT_GAME_KB_PER_MINUTE` | `20000` | Event data for one game. `0` is no limit |
@@ -150,6 +151,20 @@ Add a line to `.env`, then run `docker compose up -d`.
 `CLIENT_IP_HEADER` is for a service in front of the HTTPS server. With Cloudflare,
 use `CF-Connecting-IP`. Set it only when nobody can reach your server around that
 service, or players can fake their address.
+
+### Games in a browser
+
+A browser only lets a game send events to a server on another address when that
+server allows the website. Name it, or several with commas between them:
+
+```bash
+ALLOWED_ORIGINS=https://play.example.com,https://example.com
+```
+
+Use the start of the address, without a path. `ALLOWED_ORIGINS=*` allows every website,
+which some game portals need because they show the game from changing addresses. This
+is about browsers only and is no protection: that is what the limits are for. Other
+websites can never read your data.
 
 ### Old events
 

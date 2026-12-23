@@ -73,6 +73,59 @@ fn get(path: &str, auth: &str) -> Request<Body> {
         .unwrap()
 }
 
+/// The website that the server allows, for a browser that is on `origin`.
+async fn allowed(app: &axum::Router, method: &str, path: &str, origin: &str) -> Option<String> {
+    let req = Request::builder()
+        .method(method)
+        .uri(path)
+        .header("origin", origin)
+        .header("access-control-request-method", "POST")
+        .header("access-control-request-headers", "content-type,x-game-key")
+        .body(Body::empty())
+        .unwrap();
+    let res = app.clone().oneshot(req).await.unwrap();
+    let value = res.headers().get("access-control-allow-origin")?;
+    if method == "OPTIONS" {
+        assert_eq!(res.status(), StatusCode::OK);
+        let headers = res.headers()["access-control-allow-headers"].to_str();
+        assert_eq!(headers.unwrap(), "content-type,x-game-key");
+        assert_eq!(res.headers()["access-control-allow-methods"], "POST");
+    }
+    Some(value.to_str().unwrap().to_owned())
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn only_games_on_allowed_websites_may_send_and_none_may_read() {
+    const GAME: &str = "https://play.example.com";
+    const OTHER: &str = "https://other.example.com";
+    const EVENTS: &str = "/api/v1/events";
+    let with = |origins: &[&'static str]| {
+        let origins = origins.iter().map(|o| o.parse().unwrap()).collect();
+        app_with("read", |cfg| cfg.server.allowed_origins = origins)
+    };
+
+    let (app, _) = with(&[]).await;
+    assert_eq!(allowed(&app, "OPTIONS", EVENTS, GAME).await, None);
+
+    let (app, _) = with(&["http://localhost:8000", GAME]).await;
+    // The game must see a refusal too, or it would send the batch for ever.
+    for method in ["OPTIONS", "POST"] {
+        let answer = allowed(&app, method, EVENTS, GAME).await;
+        assert_eq!(answer.as_deref(), Some(GAME), "{method}");
+        assert_eq!(allowed(&app, method, EVENTS, OTHER).await, None, "{method}");
+    }
+    let (app, _) = with(&["*"]).await;
+    let answer = allowed(&app, "OPTIONS", EVENTS, OTHER).await;
+    assert_eq!(answer.as_deref(), Some("*"));
+    for path in ["/api/v1/games", "/api/v1/stats", "/metrics", "/"] {
+        for method in ["OPTIONS", "GET"] {
+            let answer = allowed(&app, method, path, GAME).await;
+            assert_eq!(answer, None, "{method} {path}");
+        }
+    }
+}
+
 #[tokio::test]
 #[ignore = "needs TEST_DATABASE_URL"]
 async fn events_go_in_with_the_game_key_and_out_with_the_admin_key() {

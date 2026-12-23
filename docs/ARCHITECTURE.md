@@ -133,6 +133,7 @@ read, such as `EVENT_RETENTION_DAYS=365d`.
 | Variable               | Default                                                            | Meaning                                  |
 | ---------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
 | `PORT`                 | `8080`                                                             | HTTP listen port                         |
+| `ALLOWED_ORIGINS`      | `""` (no other website)                                            | Websites whose games may send events (CORS), with commas between them, or `*`. Only for `POST /api/v1/events` |
 | `MAX_BODY_BYTES`       | `1048576` (1 MiB)                                                  | Event-posting body limit                 |
 | `DATABASE_URL`         | `postgres://analytics:analytics@localhost:5432/analytics?sslmode=disable` | PostgreSQL DSN. May go through PgBouncer |
 | `MIGRATION_DATABASE_URL` | *(falls back to `DATABASE_URL`)* | Direct DSN for migrations and the maintenance lock (bypasses PgBouncer) |
