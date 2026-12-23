@@ -138,6 +138,9 @@ pub struct Client {
     player: Option<[u8; 16]>,
     session: Option<[u8; 16]>,
     session_start: f64,
+    /// The number of the last event in this session. The server skips numbers
+    /// it has, so an event that is sent twice counts once.
+    seq: u32,
     paused_at: Option<f64>,
 
     /// The latest time the game passed in.
@@ -197,6 +200,7 @@ impl Client {
             player: None,
             session: None,
             session_start: 0.0,
+            seq: 0,
             paused_at: None,
             now: 0.0,
             due: f64::INFINITY,
@@ -246,6 +250,9 @@ impl Client {
         if let Some((id, start, end)) = state.session {
             self.session = Some(id);
             self.session_start = clean_time(start, 0.0);
+            // The last events may have been sent and never stored. A number they
+            // had would be skipped, and a gap does no harm.
+            self.seq = state.seq.saturating_add(MAX_QUEUE as u32);
             self.end_session(clean_time(end, self.session_start));
         }
         self.stamp.clear();
@@ -489,6 +496,7 @@ impl Client {
             self.consent,
             self.player,
             session,
+            self.seq,
             versions,
         );
         for &(at, len) in &self.held {
@@ -546,6 +554,7 @@ impl Client {
         }
         self.session = Some(self.random_id());
         self.session_start = self.now;
+        self.seq = 0;
         self.dirty = true;
         self.track("session_start", &[], self.now);
     }
@@ -567,6 +576,11 @@ impl Client {
     fn finish(&mut self, at: f64) {
         if self.params_at != 0 {
             self.scratch.push(b'}');
+        }
+        if self.session.is_some() {
+            self.seq = self.seq.saturating_add(1);
+            self.scratch.extend_from_slice(b",\"seq\":");
+            json::value(&mut self.scratch, Value::Int(self.seq.into()), 0);
         }
         self.scratch.extend_from_slice(b",\"session_id\":\"");
         if let Some(id) = self.session {

@@ -42,6 +42,9 @@ var _consent := false
 var _player_id := ""
 var _session_id := ""
 var _session_start := 0.0
+## The number of the last event in this session. The server skips numbers it
+## has, so an event that is sent twice counts once.
+var _seq := 0
 var _paused_at := 0.0
 var _queue: Array[Dictionary] = []
 var _in_flight := 0
@@ -144,12 +147,16 @@ func _add(event_type: String, params: Dictionary, at: float) -> bool:
 	if _queue.size() >= MAX_QUEUE:
 		# Events being sent right now sit at the front and must stay there.
 		_queue.remove_at(_in_flight)
-	_queue.append({
+	var event := {
 		"event_type": event_type,
 		"params": _fit(params),
 		"session_id": _session_id,
 		"timestamp": _utc(at),
-	})
+	}
+	if _session_id != "":
+		_seq += 1
+		event.seq = _seq
+	_queue.append(event)
 	return true
 
 
@@ -248,6 +255,7 @@ func _begin_session() -> void:
 		_player_id = _random_id()
 		_save()
 	_session_id = _random_id()
+	_seq = 0
 	_session_start = Time.get_unix_time_from_system()
 	track("session_start")
 
@@ -269,7 +277,7 @@ func _save() -> bool:
 	var session := {}
 	if _session_id != "":
 		var end := _paused_at if _paused_at > 0.0 else Time.get_unix_time_from_system()
-		session = {"id": _session_id, "start": _session_start, "end": end}
+		session = {"id": _session_id, "start": _session_start, "end": end, "seq": _seq}
 	var written := file.store_string(JSON.stringify({
 		"consent": _consent, "player_id": _player_id, "platform": _platform,
 		"queue": _queue, "session": session,
@@ -301,12 +309,20 @@ func _load() -> void:
 			# Numbers come back as floats, which are longer, so check the size again.
 			var params: Variant = event.get("params")
 			event.params = _fit(params if params is Dictionary else {})
+			var seq: Variant = event.get("seq")
+			if seq is float and seq >= 1.0:
+				event.seq = int(seq)
+			else:
+				event.erase("seq")
 			_queue.append(event)
 	# The last run was closed by the system: end its session now.
 	var session: Variant = data.get("session", {})
 	if session is Dictionary and session.has_all(["id", "start", "end"]):
 		_session_id = str(session.id)
 		_session_start = float(session.start)
+		# The last events may have been sent and never stored. A number they had
+		# would be skipped, and a gap does no harm.
+		_seq = int(session.get("seq", 0)) + MAX_QUEUE
 		_end_session(float(session.end))
 	# These events happened before a possible update of the game or the system.
 	var before: Variant = data.get("platform")

@@ -52,6 +52,11 @@ Batch-level fields (like `game_id`, `platform`, `app_version`) roll down onto
 every event, so your client only sends them once. Events land in PostgreSQL,
 where they're aggregated for the dashboard.
 
+When an answer gets lost, a client has to send the batch again. To count its events
+only once, give each one a `seq`: 1, 2, 3 and so on inside its `session_id`. Send one
+batch at a time, oldest events first: the server skips numbers that are not above the
+last one it has. The SDKs do this for you.
+
 Then ask your server:
 
 | Endpoint | Returns |

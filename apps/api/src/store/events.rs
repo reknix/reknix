@@ -13,14 +13,17 @@ use crate::model::Event;
 /// Events, sessions and players in one statement: one trip to the database, and
 /// all or nothing without a separate transaction. Players are only written when
 /// they are new or on a new day; most batches change nothing there.
+///
+/// The row of a session has the highest event number stored so far. Events up to
+/// that number were sent again, so they are skipped. Two copies of a batch at the
+/// same time wait for each other at that row, and `old` is what the first one left.
 const RECORD_SQL: &str = "
-WITH events AS (
-    INSERT INTO analytics.events
-        (game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at)
-    SELECT $1, * FROM UNNEST($9::text[], $10::text[], $11::text[], $12::jsonb[], $13::text[], $14::text[], $15::text[], $16::text[], $17::timestamptz[])
+WITH incoming AS (
+    SELECT * FROM UNNEST($10::text[], $11::text[], $12::text[], $13::jsonb[], $14::text[], $15::text[], $16::text[], $17::text[], $18::timestamptz[], $19::int[])
+        AS e(session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at, seq)
 ), batch AS (
-    SELECT * FROM UNNEST($2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::int[], $7::text[], $8::text[])
-        AS b(session_id, player_id, started_at, ended_at, events, platform, app_version)
+    SELECT * FROM UNNEST($2::text[], $3::text[], $4::timestamptz[], $5::timestamptz[], $6::int[], $7::text[], $8::text[], $9::int[])
+        AS b(session_id, player_id, started_at, ended_at, events, platform, app_version, last_seq)
 ), seen AS (
     SELECT player_id,
            MIN((started_at AT TIME ZONE 'UTC')::date) AS first_day,
@@ -37,17 +40,26 @@ WITH events AS (
     ORDER BY player_id
     ON CONFLICT (game_id, player_id) DO UPDATE
     SET first_day = LEAST(p.first_day, EXCLUDED.first_day), last_day = GREATEST(p.last_day, EXCLUDED.last_day)
+), stored AS (
+    INSERT INTO analytics.sessions AS s
+        (game_id, session_id, player_id, started_at, ended_at, events, platform, app_version, last_seq)
+    SELECT $1, * FROM batch
+    ON CONFLICT (game_id, session_id) DO UPDATE
+    SET started_at = LEAST(s.started_at, EXCLUDED.started_at),
+        ended_at = GREATEST(s.ended_at, EXCLUDED.ended_at),
+        events = s.events + EXCLUDED.events
+            - (SELECT COUNT(*) FROM incoming i WHERE i.session_id = EXCLUDED.session_id AND i.seq BETWEEN 1 AND s.last_seq),
+        player_id = COALESCE(NULLIF(s.player_id, ''), EXCLUDED.player_id),
+        platform = COALESCE(NULLIF(s.platform, ''), EXCLUDED.platform),
+        app_version = COALESCE(NULLIF(s.app_version, ''), EXCLUDED.app_version),
+        last_seq = GREATEST(s.last_seq, EXCLUDED.last_seq)
+    RETURNING session_id, old.last_seq
 )
-INSERT INTO analytics.sessions AS s
-    (game_id, session_id, player_id, started_at, ended_at, events, platform, app_version)
-SELECT $1, * FROM batch
-ON CONFLICT (game_id, session_id) DO UPDATE
-SET started_at = LEAST(s.started_at, EXCLUDED.started_at),
-    ended_at = GREATEST(s.ended_at, EXCLUDED.ended_at),
-    events = s.events + EXCLUDED.events,
-    player_id = COALESCE(NULLIF(s.player_id, ''), EXCLUDED.player_id),
-    platform = COALESCE(NULLIF(s.platform, ''), EXCLUDED.platform),
-    app_version = COALESCE(NULLIF(s.app_version, ''), EXCLUDED.app_version)";
+INSERT INTO analytics.events
+    (game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at)
+SELECT $1, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at
+FROM incoming i
+WHERE i.seq = 0 OR i.seq > COALESCE((SELECT last_seq FROM stored WHERE stored.session_id = i.session_id), 0)";
 
 const LATEST_EVENTS_SQL: &str = "SELECT game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE game_id = $1 ORDER BY created_at DESC LIMIT $2";
 /// The oldest events, at most $2 of them and $3 bytes of params, but at least one.
@@ -123,6 +135,7 @@ impl From<EventRow> for Event {
             session_id: row.session_id,
             player_id: row.player_id,
             event_type: row.event_type,
+            seq: None,
             params: Some(row.params),
             platform: optional_non_empty(row.platform),
             app_version: optional_non_empty(row.app_version),
@@ -140,8 +153,9 @@ fn optional_non_empty(value: String) -> Option<String> {
 
 impl AnalyticsStore {
     /// Stores the events of one game and updates their sessions, all or
-    /// nothing, so a game can safely send a failed batch again.
-    pub async fn insert_events(&self, game_id: &str, events: &[Event]) -> sqlx::Result<()> {
+    /// nothing, so a game can safely send a failed batch again. Returns how many
+    /// events were new.
+    pub async fn insert_events(&self, game_id: &str, events: &[Event]) -> sqlx::Result<u64> {
         fn column<'a, T: 'a, U>(
             rows: impl Iterator<Item = &'a T>,
             field: impl Fn(&'a T) -> U,
@@ -151,7 +165,7 @@ impl AnalyticsStore {
         let now = OffsetDateTime::now_utc();
         let no_params = Value::Object(Default::default());
         let sessions = sessions::group(events, now);
-        query(RECORD_SQL)
+        let stored = query(RECORD_SQL)
             .bind(game_id)
             .bind(column(sessions.keys(), String::as_str))
             .bind(column(sessions.values(), |s| s.player_id))
@@ -160,6 +174,7 @@ impl AnalyticsStore {
             .bind(column(sessions.values(), |s| s.events))
             .bind(column(sessions.values(), |s| s.platform))
             .bind(column(sessions.values(), |s| s.app_version))
+            .bind(column(sessions.values(), |s| s.last_seq))
             .bind(column(events.iter(), |e| e.session_id.as_str()))
             .bind(column(events.iter(), |e| e.player_id.as_str()))
             .bind(column(events.iter(), |e| e.event_type.as_str()))
@@ -179,9 +194,10 @@ impl AnalyticsStore {
                 e.country.as_deref().unwrap_or("")
             }))
             .bind(column(events.iter(), |e| e.timestamp.unwrap_or(now)))
+            .bind(column(events.iter(), |e| sessions::seq(e, now)))
             .execute(&self.pool)
             .await?;
-        Ok(())
+        Ok(stored.rows_affected())
     }
 
     /// The most recent events of a game, newest first.

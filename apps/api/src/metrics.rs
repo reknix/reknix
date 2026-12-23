@@ -41,7 +41,7 @@ impl Metrics {
     }
 
     /// Records an ingested event batch.
-    pub fn note_events(&self, count: usize) {
+    pub fn note_events(&self, count: u64) {
         self.events_total.inc_by(count as f64);
     }
 

@@ -79,8 +79,8 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
 - **Findings:**
   - Request path is stateless: handlers hold only PG-backed `Arc<AnalyticsStore>`
     + config. No session/shard state.
-  - Writes are **not** idempotent: a batch that is sent again counts again. A batch is
-    stored whole or not at all, so only a lost answer can cause this.
+  - A batch is stored whole or not at all. A client that numbers its events can send
+    them again to any instance (D-007).
   - All instances share one PG18 + PgBouncer.
   - **The retention worker is per-instance and would duplicate archival/delete
     across replicas.**
@@ -134,3 +134,29 @@ can revisit without re-deriving the trade-offs. Entries are lightweight ADRs
   writes each of them again. It needs a short lock on the table, so it gives up after
   2 seconds and tries again an hour later.
 - **Files:** `apps/api/src/worker.rs`, `apps/api/src/store/events.rs`.
+
+---
+
+## D-007: Events are numbered in their session
+
+- **Context:** when an answer gets lost, the game sends the batch again and its events
+  counted twice. Phones lose their connection often.
+- **Considered:**
+  1. **An id for each batch** - needs a table with a row for every batch, and its
+     cleanup. After a restart a game sends the same events in other batches, so it
+     would also have to store which events belonged to which id.
+  2. **An id for each event with a unique index** - exact, but it is the largest index
+     of the database, and on a partitioned table it must contain the time.
+  3. **A rising number in the session** - every batch already updates its session row,
+     so that row can keep the highest number: no table, index or extra trip.
+- **Chosen: numbers.** Events up to the highest number are skipped, also in another
+  batch, after a restart, or when two copies arrive at the same time.
+- **What it asks of a client:** one batch at a time, oldest events first. A gap is fine.
+  After a crash the SDKs skip 1,000 numbers, because the last events may have been sent
+  but not saved.
+- **Limits:** events without `seq` or `session_id`, and events from a clock that is more
+  than 90 days behind, have no session row to compare with, so they count every time.
+- **An older server refuses `seq`**, because it refuses every field it does not know.
+  Update the server before the games.
+- **Files:** `apps/api/src/store/events.rs`, `apps/api/src/store/sessions.rs`,
+  `apps/api/migrations/unified/0010_event_numbers.sql`.

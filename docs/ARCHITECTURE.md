@@ -80,6 +80,8 @@ ahead is replaced by the server's time: such an event would never expire.
 - One SQL statement stores a batch: its events, its `sessions` (first and last
   event, number of events), and `players` only when a player is new or plays on
   a new day. That is one trip to the database, and a failed batch stores nothing.
+- Events that are sent again count once. Clients number them in their session (`seq`),
+  and the session row keeps the highest number (D-007).
 - `games` rows are ensured lazily via an in-memory cache: unknown IDs are
   inserted on first sight instead of rejected.
 - Events more than 90 days old are stored but make no session: that device has a

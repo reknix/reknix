@@ -20,6 +20,7 @@ func _ready() -> void:
 	await _without_consent_nothing_is_recorded()
 	await _batches_arrive()
 	await _failures_are_retried_and_survive_a_restart()
+	await _events_are_numbered()
 	await _refused_events_do_not_block()
 	_queue_is_bounded()
 	_breaks_and_sessions()
@@ -159,6 +160,29 @@ func _failures_are_retried_and_survive_a_restart() -> void:
 			and again._queue[count].session_id == again._queue[count - 1].session_id, "a killed session is ended")
 	again.flush()
 	_check(await _until(func() -> bool: return again.pending() == 0), "and are sent later")
+	again.free()
+
+
+func _events_are_numbered() -> void:
+	_fresh()
+	_replies.assign([500])
+	var c := _client()
+	c.set_consent(true)
+	c.track("kept")
+	c.flush()
+	await _until(func() -> bool: return _requests.size() == 1 and c._in_flight == 0)
+	var at_the_crash := _stored()
+	c.free()
+	_write(Client.PATH, at_the_crash)
+	var again := _client()
+	again.flush()
+	_check(await _until(func() -> bool: return again.pending() == 0), "a batch is sent again after a crash")
+	var sent: Array = _requests[0].body.events
+	var events: Array = _requests[1].body.events
+	_check(events.slice(0, 2) == sent and sent[0].seq == 1 and sent[1].seq == 2, "with the same numbers")
+	_check(events[2].event_type == "session_end" and events[2].seq > Client.MAX_QUEUE and events[3].seq == 1,
+			"and a new session starts at 1")
+	_check(not ".0," in _requests[1].raw.get_string_from_utf8().replace("\"seconds\":", ""), "as whole numbers")
 	again.free()
 
 

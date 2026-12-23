@@ -163,7 +163,10 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description The `data` of an accepted batch, for the API spec. */
+        /**
+         * @description The `data` of an accepted batch, for the API spec. Counts events that were
+         *     stored before too: the game can forget all of them.
+         */
         Accepted: {
             accepted: number;
         };
@@ -209,6 +212,12 @@ export interface components {
             params?: unknown;
             platform?: string | null;
             player_id?: string;
+            /**
+             * Format: int32
+             * @description The number of the event in its session: 1 or more, and rising. A number
+             *     that is not above the last one was stored before, so it is skipped.
+             */
+            seq?: number | null;
             session_id?: string;
             /** Format: date-time */
             timestamp?: string | null;
