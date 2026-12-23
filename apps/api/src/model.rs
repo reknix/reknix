@@ -83,9 +83,37 @@ impl Event {
         }
     }
 
+    /// Whether every field fits its database column. Checked before the COPY,
+    /// because one bad event would otherwise fail the whole batch with a 500
+    /// and the game would send it again forever.
+    pub fn fits(&self) -> bool {
+        let ok = |text: &str, max: usize| text.chars().count() <= max && !text.contains('\0');
+        let opt = |text: &Option<String>, max| text.as_deref().is_none_or(|t| ok(t, max));
+        !self.event_type.is_empty()
+            && ok(&self.event_type, 64)
+            && ok(&self.game_id, 64)
+            && ok(&self.session_id, 128)
+            && ok(&self.player_id, 128)
+            && opt(&self.platform, 32)
+            && opt(&self.app_version, 32)
+            && opt(&self.os_version, 64)
+            && opt(&self.country, 8)
+            && self.params.as_ref().is_none_or(no_nul)
+    }
+
     /// `params` defaults to `{}` when absent.
     pub fn params_or_default(&self) -> Value {
         self.params.clone().unwrap_or_else(|| Value::Object(Default::default()))
+    }
+}
+
+/// PostgreSQL's `jsonb` cannot store a NUL character.
+fn no_nul(value: &Value) -> bool {
+    match value {
+        Value::String(text) => !text.contains('\0'),
+        Value::Array(items) => items.iter().all(no_nul),
+        Value::Object(map) => map.iter().all(|(key, item)| !key.contains('\0') && no_nul(item)),
+        _ => true,
     }
 }
 

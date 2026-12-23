@@ -247,6 +247,15 @@ export interface operations {
                     "application/json": components["schemas"]["Response"];
                 };
             };
+            /** @description Admin key missing or wrong */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
         };
     };
     latest_events: {
@@ -266,6 +275,15 @@ export interface operations {
         responses: {
             /** @description Recent events for the game */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -329,6 +347,15 @@ export interface operations {
         responses: {
             /** @description Aggregated game statistics */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

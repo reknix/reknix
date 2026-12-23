@@ -17,3 +17,6 @@ dist/
 *.log
 .env
 .env.local
+target/
+apps/web/build/
+.godot/

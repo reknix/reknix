@@ -11,7 +11,7 @@ use time::format_description::FormatItem;
 use time::macros::format_description;
 use time::OffsetDateTime;
 
-use crate::archive::{Archive, NullArchive};
+use crate::archive::Archive;
 use crate::config::DatabaseConfig;
 use crate::store::AnalyticsStore;
 
@@ -23,24 +23,69 @@ const DEFAULT_INTERVAL: Duration = Duration::from_secs(60 * 60);
 /// Go: `cutoff.Format("2006/01/02")` => `YYYY/MM/DD` in UTC.
 const CUTOFF_DATE_FMT: &[FormatItem<'_>] = format_description!("[year]/[month]/[day]");
 
-/// Locks the invariant the null-archive probe relies on: `NullArchive` is the
-/// only zero-sized `Archive` implementation in this crate.
-const _: () = assert!(std::mem::size_of::<NullArchive>() == 0);
-
 /// Advisory-lock key guarding the retention/archival sweep so that only one
 /// API instance performs it when the service is scaled horizontally.
 const LEADER_LOCK_KEY: i64 = 610_480_921;
 
-/// Retention/archival loop. Created per process via [`Worker::new`]; run from
-/// [`Worker::spawn`]. Holds a leader-election guard so the sweep runs on a
-/// single instance even under horizontal scaling.
+/// Leader election through a session-level advisory lock. The lock lives as
+/// long as the connection, so the connection is kept here.
+pub struct Leader {
+    dsn: String,
+    held: Option<PgConnection>,
+}
+
+impl Leader {
+    /// `dsn` must reach Postgres directly: a transaction-mode pooler cannot
+    /// hold a session lock.
+    pub fn new(dsn: impl Into<String>) -> Self {
+        Self { dsn: dsn.into(), held: None }
+    }
+
+    /// Whether this instance leads right now. Checks the connection that holds
+    /// the lock, and tries to take the lock when there is none, so a follower
+    /// takes over after the leader stops. Any database error means "no".
+    pub async fn leads(&mut self) -> bool {
+        if let Some(conn) = &mut self.held {
+            if conn.ping().await.is_ok() {
+                return true;
+            }
+            self.held = None;
+            tracing::warn!("lost the leader connection; trying to take the lock again");
+        }
+        match self.try_lock().await {
+            Ok(held) => {
+                self.held = held;
+                self.held.is_some()
+            }
+            Err(err) => {
+                tracing::error!(%err, "leader election failed; maintenance skipped this time");
+                false
+            }
+        }
+    }
+
+    async fn try_lock(&self) -> sqlx::Result<Option<PgConnection>> {
+        let mut conn = PgConnection::connect(&self.dsn).await?;
+        let locked: bool = query_scalar("SELECT pg_try_advisory_lock($1)")
+            .bind(LEADER_LOCK_KEY)
+            .fetch_one(&mut conn)
+            .await?;
+        if locked {
+            tracing::info!("this instance runs the maintenance (advisory lock held)");
+        }
+        Ok(locked.then_some(conn))
+    }
+}
+
+/// Maintenance loop: monthly partitions, archival and retention. Created per
+/// process via [`Worker::new`]; run from [`Worker::spawn`]. Only the leader
+/// does the work when several instances run.
 pub struct Worker {
     store: Arc<AnalyticsStore>,
     archive: Arc<dyn Archive>,
     retention: Duration,
     interval: Duration,
-    /// Dedicated DSN (direct Postgres) used for the leader advisory lock.
-    leader_dsn: String,
+    leader: Leader,
 }
 
 impl Worker {
@@ -51,46 +96,37 @@ impl Worker {
         interval: Duration,
         db: &DatabaseConfig,
     ) -> Self {
-        Self {
-            store,
-            archive,
-            retention,
-            interval,
-            leader_dsn: db.migration_dsn().to_owned(),
-        }
+        Self { store, archive, retention, interval, leader: Leader::new(db.migration_dsn()) }
     }
 
-    /// Spawns the maintenance loop and returns its join handle. The first tick
-    /// is consumed up front so the first prune happens one full period after
-    /// start (matching Go's ticker), and the loop stops cleanly when the
-    /// broadcast receiver reports shutdown (any `Ok` or `Err` value).
-    ///
-    /// A dedicated Postgres connection attempts to acquire a session-level
-    /// advisory lock for the process lifetime. Only the instance that holds
-    /// the lock prunes old events; followers log and idle, avoiding duplicate
-    /// archival/deletes across scaled-out replicas.
+    /// Spawns the maintenance loop and returns its join handle. Partitions are
+    /// checked at once; the first prune happens one full period after start.
+    /// The loop stops when the broadcast receiver reports shutdown.
     pub fn spawn(
         mut self,
         mut shutdown: tokio::sync::broadcast::Receiver<()>,
     ) -> tokio::task::JoinHandle<()> {
         tokio::spawn(async move {
-            let is_leader = async { self.acquire_leadership().await }.await;
             let period = if self.interval.is_zero() { DEFAULT_INTERVAL } else { self.interval };
             let mut interval = tokio::time::interval(period);
             interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
-            // Consume `tokio::time::interval`'s immediate zero-tick so the
-            // first prune runs only after one full period.
-            interval.tick().await;
+            let mut first = true;
 
             loop {
                 tokio::select! {
                     _ = interval.tick() => {
-                        if is_leader {
-                            self.prune().await;
+                        if self.leader.leads().await {
+                            if let Err(err) = self.store.ensure_partitions().await {
+                                tracing::error!(%err, "failed creating monthly partitions");
+                            }
+                            if !first {
+                                self.prune().await;
+                            }
                         }
+                        first = false;
                     }
                     _ = shutdown.recv() => {
-                        tracing::info!("retention worker shutting down");
+                        tracing::info!("maintenance worker shutting down");
                         break;
                     }
                 }
@@ -98,96 +134,61 @@ impl Worker {
         })
     }
 
-    /// Tries to become the sweep leader by taking a non-blocking session-level
-    /// advisory lock on a direct Postgres connection. Returns `true` when this
-    /// instance owns the lock for its lifetime. Runs once at startup.
-    async fn acquire_leadership(&mut self) -> bool {
-        if self.leader_dsn.is_empty() {
-            tracing::warn!("no dedicated DB DSN configured; retention runs on every instance");
-            return true;
+    /// One retention pass. Works in batches until nothing old is left, so a
+    /// busy server does not fall behind.
+    async fn prune(&self) {
+        if self.retention.is_zero() {
+            return;
         }
-        let mut conn = match PgConnection::connect(&self.leader_dsn).await {
-            Ok(conn) => conn,
-            Err(err) => {
-                tracing::error!(%err, "leader-election connection failed; retention runs on this instance");
-                return true;
-            }
-        };
-        match query_scalar::<_, bool>("SELECT pg_try_advisory_lock($1)")
-            .bind(LEADER_LOCK_KEY)
-            .fetch_one(&mut conn)
-            .await
-        {
-            Ok(true) => {
-                tracing::info!("retention worker is the leader (advisory lock held)");
-                // Intentionally drop `conn` at end of scope: closing the
-                // dedicated connection releases the session-level lock.
-                let _held = conn;
-                true
-            }
-            Ok(false) => {
-                tracing::info!("retention worker is a follower; pruning skipped");
-                false
-            }
-            Err(err) => {
-                tracing::error!(%err, "advisory lock query failed; running retention on this instance");
-                true
-            }
-        }
+        let cutoff = OffsetDateTime::now_utc()
+            - time::Duration::try_from(self.retention)
+                .expect("retention always fits in time::Duration");
+        while self.prune_batch(cutoff).await {}
     }
 
-/// One maintenance pass: archive up to the batch limit of events older than
-/// the cutoff, then delete everything older than the earliest of the cutoff
-/// and the last event that was successfully archived.
-async fn prune(&mut self) {
-    if self.retention.is_zero() {
-        return;
-    }
-    let cutoff = OffsetDateTime::now_utc()
-        - time::Duration::try_from(self.retention)
-            .expect("retention always fits in time::Duration");
-    let mut last_archived = None;
+    /// Archives up to the batch limit of events older than the cutoff, then
+    /// deletes everything older than the earliest of the cutoff and the last
+    /// archived event. Returns whether another batch is waiting.
+    async fn prune_batch(&self, cutoff: OffsetDateTime) -> bool {
+        let mut last_archived = None;
+        let mut full_batch = false;
 
-    if !self.archive.is_null() {
+        if !self.archive.is_null() {
             let events = match self.store.get_old_events(cutoff, WORKER_BATCH_SIZE).await {
                 Ok(events) => events,
                 Err(err) => {
                     tracing::error!(%err, "failed querying old events for archival");
-                    return;
+                    return false;
                 }
             };
+            full_batch = events.len() as i64 == WORKER_BATCH_SIZE;
             if let Some(last) = events.last() {
                 let last_ts = last.timestamp.unwrap_or(cutoff);
                 let key = archive_key(cutoff, last_ts);
                 if let Err(err) = self.archive.archive(&key, &events).await {
                     tracing::error!(key, %err, "failed archiving old events");
-                    return;
+                    return false;
                 }
-                last_archived = Some(last_ts);
+                // Only a full batch can leave unarchived events behind.
+                last_archived = full_batch.then_some(last_ts);
             }
         }
 
         let delete_before = delete_before(cutoff, last_archived);
         match self.store.delete_events_before(delete_before).await {
-            Ok(removed) if removed > 0 => {
-                tracing::info!(removed, older_than = %delete_before, "deleted old events");
+            Ok(removed) => {
+                if removed > 0 {
+                    tracing::info!(removed, older_than = %delete_before, "deleted old events");
+                }
+                full_batch && removed > 0
             }
-            Ok(_) => {}
             Err(err) => {
                 tracing::error!(%err, "failed deleting old events");
+                false
             }
         }
     }
 }
-
-/// Reports whether the archive is the no-op [`NullArchive`].
-///
-/// The worker calls this before fetching old events; a null archive short-
-/// circuits the archival pass, matching the Go `storage == nil` branch.
-fn is_null_archive(_archive: &dyn Archive) -> bool {
-    unimplemented!()
-}
-
 /// The key given to the archive, matching Go's
 /// `fmt.Sprintf("archive/%s/%d-events.jsonl", cutoff.Format("2006/01/02"),
 /// last.Timestamp.Unix())`.
@@ -213,6 +214,7 @@ fn delete_before(cutoff: OffsetDateTime, last_archived: Option<OffsetDateTime>) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::archive::NullArchive;
     use time::macros::datetime;
 
     #[test]

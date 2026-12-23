@@ -28,7 +28,7 @@ export function createClient(options: ClientOptions) {
   }
 
   return {
-    health: () => request<Response>("/api/v1/health"),
+    health: () => request<Response>("/health"),
 
     listGames: () => request<Response>("/api/v1/games"),
 

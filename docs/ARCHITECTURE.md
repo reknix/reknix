@@ -45,6 +45,16 @@ Replicates the Go API exactly.
 | GET    | `/api/v1/stats?game_id=&days=`       | Aggregated stats; `days` defaults to 30, valid range 1..365.                                                         | 200                         | 400             |
 | GET    | `/api/v1/games/{game_id}/events?limit=` | Recent events for a game; `limit` defaults to 50, valid range 1..500.                                              | 200                         | 400             |
 
+The read endpoints (`/games`, `/stats`, `/games/{game_id}/events`) need
+`Authorization: Bearer <ADMIN_KEY>` and answer 401 without it. The dashboard asks
+for this key and keeps it for the browser tab only.
+
+An event with an empty type, a too long field or a NUL character gets a 400 for
+the whole batch.
+
+## Game SDKs
+
+`sdks/godot` holds the Godot add-on (MIT) with its tests. The server stays AGPL.
 ## Data model & hot path
 
 - Ingestion writes through the PostgreSQL **COPY protocol** into the `events`
@@ -91,7 +101,8 @@ Read from environment variables in `Config::from_env`, validated at startup.
 | `STORAGE_SECRET_KEY`   | `""`                                                               | Credential secret key                    |
 | `STORAGE_REGION`       | `auto`                                                             | Endpoint region (see divergences)        |
 | `STORAGE_USE_SSL`      | `true`                                                             | Use `https` URLs                         |
-| `API_KEY`              | `""` (empty disables auth)                                         | Shared secret for write endpoints        |
+| `API_KEY`              | `""` (empty lets anyone write)                                     | Key games send to write events. It ships inside the game, so it is not a secret |
+| `ADMIN_KEY`            | `""` (empty closes all reads)                                      | Key for the dashboard and read endpoints. Must differ from `API_KEY` |
 | `LOG_LEVEL`            | `info`                                                             | Tracing filter level                     |
 
 ## Operations
@@ -152,30 +163,12 @@ split by concern:
 3. **An idempotent helper function** `analytics.create_event_partition(date)`
    for manual or scheduled partition creation.
 
-**Rolling window maintenance:** keep the window ahead of `now` by running the
-function on a schedule (weekly or monthly cron). The function is idempotent and
-safe to call repeatedly for the same month.
+**Rolling window maintenance:** the maintenance worker creates the current month
+and the next three at startup and then every hour. No external schedule is needed.
 
-```sql
--- Create the partition for an arbitrary month (idempotent).
-SELECT analytics.create_event_partition('2026-09-01'::date);
-
--- Create partitions for current month + next N months (example).
-DO $do$
-DECLARE base date := date_trunc('month', now())::date;
-BEGIN
-  FOR i IN 0..5 LOOP
-    PERFORM analytics.create_event_partition((base + make_interval(months => i))::date);
-  END LOOP;
-END;
-$do$;
-```
-
-> **Note:** The DEFAULT partition captures any row whose month has no dedicated
-> partition yet. An empty DEFAULT costs nothing to scan. When a new month
-> partition is created, Postgres moves any matching rows from DEFAULT into it
-> automatically (via `ATTACH PARTITION`).
-
+> **Note:** the DEFAULT partition holds any row whose month has no partition yet.
+> PostgreSQL refuses to create that month while such rows exist, so
+> `create_event_partition()` moves them first (`0006_partition_backfill.sql`).
 ### PgBouncer & COPY compatibility
 
 PgBouncer (v1.24+, transaction pooling) **does** support `COPY FROM STDIN`

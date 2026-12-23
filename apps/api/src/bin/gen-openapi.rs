@@ -1,7 +1,21 @@
-use utoipa::OpenApi;
+use utoipa::openapi::security::{ApiKey, ApiKeyValue, HttpAuthScheme, HttpBuilder, SecurityScheme};
+use utoipa::{Modify, OpenApi};
+
+struct Keys;
+
+impl Modify for Keys {
+    fn modify(&self, openapi: &mut utoipa::openapi::OpenApi) {
+        let components = openapi.components.get_or_insert_default();
+        let game = SecurityScheme::ApiKey(ApiKey::Header(ApiKeyValue::new("X-Game-Key")));
+        let admin = SecurityScheme::Http(HttpBuilder::new().scheme(HttpAuthScheme::Bearer).build());
+        components.add_security_scheme("x_game_key", game);
+        components.add_security_scheme("admin_key", admin);
+    }
+}
 
 #[derive(OpenApi)]
 #[openapi(
+    modifiers(&Keys),
     info(
         title = "SW Analytics API",
         version = "0.1.0",

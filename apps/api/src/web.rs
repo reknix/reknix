@@ -5,9 +5,24 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use rust_embed::RustEmbed;
 
+/// The built dashboard (`make build-web`). Missing in a plain `cargo build`.
+#[derive(RustEmbed)]
+#[folder = "../web/build"]
+#[allow_missing = true]
+struct Dashboard;
+
+/// Placeholder page used until the dashboard is built.
 #[derive(RustEmbed)]
 #[folder = "web/static"]
+struct Placeholder;
+
 struct Assets;
+
+impl Assets {
+    fn get(path: &str) -> Option<rust_embed::EmbeddedFile> {
+        Dashboard::get(path).or_else(|| Placeholder::get(path))
+    }
+}
 
 /// Serves the embedded dashboard. `/` maps to `index.html`; any other path is
 /// served verbatim from the embedded tree (falling back to `index.html` like
