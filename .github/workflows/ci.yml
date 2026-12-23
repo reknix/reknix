@@ -66,7 +66,7 @@ jobs:
           ./Godot_v$GODOT-stable_linux.x86_64 --headless --path sdks/godot --import
           ./Godot_v$GODOT-stable_linux.x86_64 --headless --path sdks/godot res://tests/test.tscn
           curl -fsS -H 'Authorization: Bearer read' 'localhost:8080/api/v1/stats?game_id=sdk-e2e' | tee stats.json
-          jq -e '.data.total_events == 2 and .data.active_today == 1' stats.json
+          jq -e '.data.daily_stats[-1].events == 2 and .data.active_today == 1' stats.json
       - if: failure()
         run: cat server.log
 

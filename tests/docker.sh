@@ -13,7 +13,7 @@ send() {
 		-d '{"game_id":"docker","player_id":"p","session_id":"s","events":[{"event_type":"level_end"}]}' >/dev/null
 }
 total() {
-	curl -fsS "$1/api/v1/stats?game_id=docker" -H "authorization: Bearer $(value ADMIN_KEY)" | jq .data.total_events
+	curl -fsS "$1/api/v1/stats?game_id=docker" -H "authorization: Bearer $(value ADMIN_KEY)" | jq '.data.daily_stats[-1].events'
 }
 expect() { if [ "$2" = "$3" ]; then echo "ok   $1"; else echo "FAIL $1: $2, expected $3"; exit 1; fi; }
 

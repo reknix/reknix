@@ -11,8 +11,7 @@ export interface paths {
         /**
          * Ingests one event batch. Enforces the configured body budget (in lieu of a
          *     statically-known `DefaultBodyLimit`), parses and validates the payload,
-         *     rolls batch defaults down onto each event, then queues a player-refresh job
-         *     when the batch names a player.
+         *     rolls batch defaults down onto each event, then stores them.
          */
         post: operations["ingest_events"];
         delete?: never;
@@ -30,6 +29,40 @@ export interface paths {
         };
         /** Lists all registered games. */
         get: operations["list_games"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/games/{game_id}/event-types": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The event types of one game, most common first (at most 100). */
+        get: operations["event_types"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/games/{game_id}/event-types/{event_type}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** One event type: how often per day, and what its params contain. */
+        get: operations["event_detail"];
         put?: never;
         post?: never;
         delete?: never;
@@ -116,7 +149,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Aggregated stats for one game over a configurable lookback window. */
+        /** The players of one game: active, new and returning, with play time. */
         get: operations["get_stats"];
         put?: never;
         post?: never;
@@ -130,15 +163,37 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
-        /** @description One day of aggregated activity. */
+        Bucket: {
+            /** Format: int64 */
+            count: number;
+            /** Format: double */
+            from: number;
+            /** Format: int64 */
+            players: number;
+        };
         DailyStat: {
             date: string;
             /** Format: int64 */
             events: number;
+            /**
+             * Format: int64
+             * @description Players seen for the first time.
+             */
+            new_players: number;
             /** Format: int64 */
             players: number;
+            /**
+             * Format: int64
+             * @description Play time of all sessions.
+             */
+            seconds: number;
             /** Format: int64 */
             sessions: number;
+        };
+        DayCount: {
+            /** Format: int64 */
+            count: number;
+            date: string;
         };
         /** @description A single analytics event reported by a game client. */
         Event: {
@@ -168,7 +223,14 @@ export interface components {
             player_id?: string;
             session_id?: string;
         };
-        /** @description One entry in the per-event-type breakdown. */
+        /** @description One event type, from `GET /api/v1/games/{game_id}/event-types/{event_type}`. */
+        EventDetail: {
+            daily: components["schemas"]["DayCount"][];
+            event_type: string;
+            params: components["schemas"]["ParamSummary"][];
+            /** @description How many events `params` is based on: the newest ones. */
+            sampled: number;
+        };
         EventTypeCount: {
             /** Format: int64 */
             count: number;
@@ -183,7 +245,7 @@ export interface components {
             keys: string[];
             name: string;
         };
-        /** @description The aggregated view returned by `GET /api/v1/stats`. */
+        /** @description The players of one game, from `GET /api/v1/stats`. Days are UTC. */
         GameStats: {
             /** Format: int64 */
             active_30days: number;
@@ -191,15 +253,49 @@ export interface components {
             active_7days: number;
             /** Format: int64 */
             active_today: number;
+            app_versions: components["schemas"]["PlayerShare"][];
+            /** @description Every day of the range, oldest first. */
             daily_stats: components["schemas"]["DailyStat"][];
-            events_by_type: components["schemas"]["EventTypeCount"][];
             game_id: string;
+            /** @description The most common ones. */
+            platforms: components["schemas"]["PlayerShare"][];
+            /** @description After 1, 3, 7, 14 and 30 days. */
+            retention: components["schemas"]["Retention"][];
+        };
+        NameCount: {
+            /** Format: double */
+            count: number;
+            name: string;
+        };
+        NumberSummary: {
+            buckets: components["schemas"]["Bucket"][];
+            /** Format: double */
+            max: number;
+            /** Format: double */
+            mean: number;
+            /** Format: double */
+            median: number;
+            /** Format: double */
+            min: number;
+            /**
+             * Format: double
+             * @description The size of each bucket. The last one also holds everything above it.
+             */
+            step: number;
+        };
+        /** @description What one param contains. Usually only one of the three is filled. */
+        ParamSummary: {
+            name: string;
+            numbers?: null | components["schemas"]["NumberSummary"];
+            /** @description For an object of numbers: the total of each key. */
+            totals: components["schemas"]["NameCount"][];
+            /** @description The most common texts or booleans, with how often they appear. */
+            values: components["schemas"]["NameCount"][];
+        };
+        PlayerShare: {
+            name: string;
             /** Format: int64 */
-            total_events: number;
-            /** Format: int64 */
-            total_players: number;
-            /** Format: int64 */
-            total_sessions: number;
+            players: number;
         };
         /** @description The uniform API envelope used by every endpoint. */
         Response: {
@@ -207,6 +303,15 @@ export interface components {
             error?: string;
             message?: string;
             success: boolean;
+        };
+        /** @description Of `players` who started, `returned` played again exactly `day` days later. */
+        Retention: {
+            /** Format: int32 */
+            day: number;
+            /** Format: int64 */
+            players: number;
+            /** Format: int64 */
+            returned: number;
         };
     };
     responses: never;
@@ -306,6 +411,96 @@ export interface operations {
             };
             /** @description Admin key missing or wrong */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+        };
+    };
+    event_types: {
+        parameters: {
+            query?: {
+                /** @description Days up to today (1-365, default 30) */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Game identifier */
+                game_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description A list of EventTypeCount in data */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Query timed out */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+        };
+    };
+    event_detail: {
+        parameters: {
+            query?: {
+                /** @description Days up to today (1-365, default 30) */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Game identifier */
+                game_id: string;
+                /** @description Event type */
+                event_type: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description An EventDetail object in data */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Admin key missing or wrong */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Query timed out */
+            504: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -477,7 +672,7 @@ export interface operations {
             query: {
                 /** @description Game identifier */
                 game_id: string;
-                /** @description Lookback window in days (1-365, default 30) */
+                /** @description Days up to today (1-365, default 30) */
                 days?: number;
             };
             header?: never;
@@ -486,8 +681,17 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Aggregated game statistics */
+            /** @description A GameStats object in data */
             200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Response"];
+                };
+            };
+            /** @description Missing game_id */
+            400: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -497,15 +701,6 @@ export interface operations {
             };
             /** @description Admin key missing or wrong */
             401: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Response"];
-                };
-            };
-            /** @description Missing game_id */
-            422: {
                 headers: {
                     [name: string]: unknown;
                 };

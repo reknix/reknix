@@ -150,34 +150,103 @@ pub struct Game {
     pub keys: Vec<String>,
 }
 
-/// The aggregated view returned by `GET /api/v1/stats`.
+/// The players of one game, from `GET /api/v1/stats`. Days are UTC.
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct GameStats {
     pub game_id: String,
-    pub total_events: i64,
-    pub total_sessions: i64,
-    pub total_players: i64,
     pub active_today: i64,
     pub active_7days: i64,
     pub active_30days: i64,
-    pub events_by_type: Vec<EventTypeCount>,
+    /// Every day of the range, oldest first.
     pub daily_stats: Vec<DailyStat>,
+    /// After 1, 3, 7, 14 and 30 days.
+    pub retention: Vec<Retention>,
+    /// The most common ones.
+    pub platforms: Vec<PlayerShare>,
+    pub app_versions: Vec<PlayerShare>,
 }
 
-/// One entry in the per-event-type breakdown.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DailyStat {
+    pub date: String,
+    pub players: i64,
+    /// Players seen for the first time.
+    pub new_players: i64,
+    pub sessions: i64,
+    /// Play time of all sessions.
+    pub seconds: i64,
+    pub events: i64,
+}
+
+/// Of `players` who started, `returned` played again exactly `day` days later.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Retention {
+    pub day: i32,
+    pub players: i64,
+    pub returned: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct PlayerShare {
+    pub name: String,
+    pub players: i64,
+}
+
 #[derive(Debug, Clone, Serialize, ToSchema)]
 pub struct EventTypeCount {
     pub event_type: String,
     pub count: i64,
 }
 
-/// One day of aggregated activity.
+/// One event type, from `GET /api/v1/games/{game_id}/event-types/{event_type}`.
 #[derive(Debug, Clone, Serialize, ToSchema)]
-pub struct DailyStat {
+pub struct EventDetail {
+    pub event_type: String,
+    pub daily: Vec<DayCount>,
+    /// How many events `params` is based on: the newest ones.
+    pub sampled: usize,
+    pub params: Vec<ParamSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct DayCount {
     pub date: String,
-    pub events: i64,
-    pub sessions: i64,
+    pub count: i64,
+}
+
+/// What one param contains. Usually only one of the three is filled.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct ParamSummary {
+    pub name: String,
+    pub numbers: Option<NumberSummary>,
+    /// The most common texts or booleans, with how often they appear.
+    pub values: Vec<NameCount>,
+    /// For an object of numbers: the total of each key.
+    pub totals: Vec<NameCount>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NumberSummary {
+    pub min: f64,
+    pub max: f64,
+    pub mean: f64,
+    pub median: f64,
+    /// The size of each bucket. The last one also holds everything above it.
+    pub step: f64,
+    pub buckets: Vec<Bucket>,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Bucket {
+    pub from: f64,
+    pub count: i64,
     pub players: i64,
+}
+
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct NameCount {
+    pub name: String,
+    pub count: f64,
 }
 
 /// The uniform API envelope used by every endpoint.
