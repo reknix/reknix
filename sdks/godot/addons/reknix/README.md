@@ -26,4 +26,4 @@ Reknix.track("level_end", {"level": 3, "won": true, "seconds": 41})
 - **The game key is not a secret.** Anyone can read it from a shipped game. It can only add events to this game.
   Never put the `ADMIN_KEY` in a game.
 - **Nothing counts twice.** A request without an answer is sent again. Events are numbered, so the server skips those
-  it has. This needs a server newer than 0.2.0: update the server first, because an older one refuses the numbers.
+  it has. This needs server 0.3.0 or newer: update the server first, because an older one refuses the numbers.

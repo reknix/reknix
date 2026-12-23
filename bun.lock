@@ -11,7 +11,7 @@
     },
     "apps/web": {
       "name": "@reknix/web",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "dependencies": {
         "@reknix/api-client": "workspace:*",
       },
@@ -29,7 +29,7 @@
     },
     "packages/api-client": {
       "name": "@reknix/api-client",
-      "version": "0.2.0",
+      "version": "0.3.0",
       "devDependencies": {
         "@types/bun": "^1.0.0",
         "openapi-typescript": "^7.0.0",
