@@ -4,7 +4,27 @@
 
   // The Rust server embeds and serves this dashboard itself, so the API
   // is always same-origin - no base URL needed.
-  const client = createClient({ baseUrl: "" });
+  const KEY = "reknix-admin-key";
+  let adminKey = $state(sessionStorage.getItem(KEY) ?? "");
+  let keyInput = $state("");
+  const client = $derived(
+    createClient({ baseUrl: "", headers: { Authorization: `Bearer ${adminKey}` } }),
+  );
+
+  function signIn(event: SubmitEvent) {
+    event.preventDefault();
+    sessionStorage.setItem(KEY, keyInput);
+    adminKey = keyInput;
+    keyInput = "";
+  }
+
+  function signOut() {
+    sessionStorage.removeItem(KEY);
+    adminKey = "";
+    games = [];
+    stats = null;
+    error = null;
+  }
 
   let games = $state<Game[]>([]);
   let selectedGameId = $state<string | null>(null);
@@ -33,9 +53,12 @@
   }
 
   $effect(() => {
+    if (!adminKey) return;
+    const api = client;
     (async () => {
+      error = null;
       try {
-        const res = await client.listGames();
+        const res = await api.listGames();
         if (!res.success) throw new Error(res.error ?? res.message ?? "Request failed");
         games = (res.data as Game[]) ?? [];
         if (games.length > 0) {
@@ -53,6 +76,18 @@
 
 <h1>reknix dashboard</h1>
 
+{#if !adminKey}
+  <form onsubmit={signIn}>
+    <label>
+      Admin key:
+      <input type="password" bind:value={keyInput} autocomplete="current-password" required />
+    </label>
+    <button>Open</button>
+  </form>
+{:else}
+  <button onclick={signOut}>Sign out</button>
+{/if}
+
 {#if games.length > 0}
   <label>
     Game:
@@ -64,7 +99,9 @@
   </label>
 {/if}
 
-{#if loading}
+{#if !adminKey}
+  <p>Enter the server's ADMIN_KEY to see your games.</p>
+{:else if loading}
   <p>Loading...</p>
 {:else if error}
   <p class="error">Error: {error}</p>

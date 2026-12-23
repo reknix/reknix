@@ -61,11 +61,14 @@ pub struct StorageConfig {
     pub use_ssl: bool,
 }
 
-/// Optional shared-secret authentication for write endpoints.
-/// Empty `api_key` disables authentication (same as the Go server).
+/// The two keys the API knows.
 #[derive(Debug, Clone)]
 pub struct AuthConfig {
+    /// Sent by games to write events. It ships inside every game, so treat it
+    /// as public: it must never open a read endpoint. Empty accepts all writes.
     pub api_key: String,
+    /// Opens the read endpoints (stats, games, events). Empty keeps them closed.
+    pub admin_key: String,
 }
 
 /// Structured logging configuration.
@@ -106,6 +109,7 @@ impl Config {
             },
             auth: AuthConfig {
                 api_key: env_string("API_KEY", ""),
+                admin_key: env_string("ADMIN_KEY", ""),
             },
             log: LogConfig {
                 level: env_string("LOG_LEVEL", "info"),
@@ -125,6 +129,10 @@ impl Config {
         }
         if self.server.max_body_bytes < 1024 {
             return Err(ConfigError::new("MAX_BODY_BYTES must be at least 1024"));
+        }
+        let auth = &self.auth;
+        if !auth.admin_key.is_empty() && auth.admin_key == auth.api_key {
+            return Err(ConfigError::new("ADMIN_KEY must differ from API_KEY, which ships inside games"));
         }
         Ok(())
     }

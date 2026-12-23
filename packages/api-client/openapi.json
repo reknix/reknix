@@ -4,8 +4,8 @@
     "title": "SW Analytics API",
     "description": "High-throughput analytics event ingestion and stats API",
     "license": {
-      "name": "MIT OR Apache-2.0",
-      "identifier": "MIT OR Apache-2.0"
+      "name": "AGPL-3.0",
+      "identifier": "AGPL-3.0"
     },
     "version": "0.1.0"
   },
@@ -93,8 +93,23 @@
                 }
               }
             }
+          },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
           }
-        }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
       }
     },
     "/games/{game_id}/events": {
@@ -136,6 +151,16 @@
               }
             }
           },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
           "504": {
             "description": "Query timed out",
             "content": {
@@ -146,7 +171,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
       }
     },
     "/health": {
@@ -219,6 +249,16 @@
               }
             }
           },
+          "401": {
+            "description": "Admin key missing or wrong",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Response"
+                }
+              }
+            }
+          },
           "422": {
             "description": "Missing game_id",
             "content": {
@@ -239,7 +279,12 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "admin_key": []
+          }
+        ]
       }
     }
   },
@@ -484,6 +529,17 @@
             "type": "boolean"
           }
         }
+      }
+    },
+    "securitySchemes": {
+      "admin_key": {
+        "type": "http",
+        "scheme": "bearer"
+      },
+      "x_game_key": {
+        "type": "apiKey",
+        "in": "header",
+        "name": "X-Game-Key"
       }
     }
   },

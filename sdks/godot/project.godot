@@ -1,0 +1,19 @@
+config_version=5
+
+[application]
+
+config/name="Reknix SDK tests"
+config/version="0.1.0"
+config/features=PackedStringArray("4.4")
+
+[autoload]
+
+Reknix="*res://addons/reknix/reknix.gd"
+
+[editor_plugins]
+
+enabled=PackedStringArray("res://addons/reknix/plugin.cfg")
+
+[rendering]
+
+renderer/rendering_method="gl_compatibility"

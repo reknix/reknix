@@ -1,4 +1,4 @@
-.PHONY: dev dev-api dev-web build test lint gen-api fmt clean install
+.PHONY: dev dev-api dev-web build build-web test lint gen-api fmt clean install
 
 dev: install
 	bun run dev
@@ -9,8 +9,11 @@ dev-api:
 dev-web:
 	cd apps/web && bun dev
 
-build: install
+build: build-web
 	cargo build --release --manifest-path apps/api/Cargo.toml
+
+# The server embeds the result, so build it before the server.
+build-web: install
 	cd apps/web && bun run build
 
 test:

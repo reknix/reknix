@@ -32,6 +32,13 @@ async fn main() -> anyhow::Result<()> {
     init_tracing(&cfg);
     info!(port = cfg.server.port, "sw-analytics-rs starting");
 
+    if cfg.auth.api_key.is_empty() {
+        warn!("API_KEY is not set: anyone can write events");
+    }
+    if cfg.auth.admin_key.is_empty() {
+        warn!("ADMIN_KEY is not set: the dashboard and all read endpoints are closed");
+    }
+
     let store = Arc::new(AnalyticsStore::connect(&cfg.database).await?);
 
     let archive: Arc<dyn Archive> = if cfg.storage.endpoint.is_empty() {
@@ -61,7 +68,7 @@ async fn main() -> anyhow::Result<()> {
     );
     let worker_handle = worker.spawn(shutdown_tx.subscribe());
 
-    let app = router()
+    let app = router(state.cfg.clone())
         .with_state(state)
         .layer(tower_http::catch_panic::CatchPanicLayer::new())
         .layer(tower_http::compression::CompressionLayer::new().gzip(true));

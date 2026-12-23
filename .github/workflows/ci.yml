@@ -1,0 +1,70 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: test
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-retries 20
+    env:
+      GODOT: "4.7.2"
+      TEST_DATABASE_URL: postgres://postgres:test@localhost:5432/postgres
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: bun install --frozen-lockfile
+      - name: Build the dashboard
+        run: bun --cwd apps/web run build
+      - name: Check the API client
+        run: bun --cwd packages/api-client run check
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            apps/api/target
+          key: cargo-${{ hashFiles('apps/api/Cargo.lock') }}
+      - name: Server tests, with a real database
+        run: cargo test --locked --manifest-path apps/api/Cargo.toml -- --include-ignored
+      - name: The API contract is up to date
+        run: |
+          cargo run -q --locked --manifest-path apps/api/Cargo.toml --bin gen-openapi > packages/api-client/openapi.json
+          bun --cwd packages/api-client run generate
+          git diff --exit-code -- packages/api-client
+      - name: Start the server
+        run: |
+          cargo build --locked --manifest-path apps/api/Cargo.toml --bin sw-analytics-rs
+          DATABASE_URL="$TEST_DATABASE_URL" API_KEY=write ADMIN_KEY=read \
+            ./apps/api/target/debug/sw-analytics-rs > server.log 2>&1 &
+          curl --retry 30 --retry-delay 1 --retry-connrefused -fsS localhost:8080/health
+          curl -fsS localhost:8080/ | grep -q _app
+      - name: Godot SDK tests, against that server
+        env:
+          REKNIX_E2E_URL: http://localhost:8080
+          REKNIX_E2E_KEY: write
+        run: |
+          curl -fsSL -o godot.zip "https://github.com/godotengine/godot/releases/download/$GODOT-stable/Godot_v$GODOT-stable_linux.x86_64.zip"
+          unzip -q godot.zip
+          ./Godot_v$GODOT-stable_linux.x86_64 --headless --path sdks/godot --import
+          ./Godot_v$GODOT-stable_linux.x86_64 --headless --path sdks/godot res://tests/test.tscn
+          curl -fsS -H 'Authorization: Bearer read' 'localhost:8080/api/v1/stats?game_id=sdk-e2e' | tee stats.json
+          jq -e '.data.total_events == 2 and .data.active_today == 1' stats.json
+      - if: failure()
+        run: cat server.log

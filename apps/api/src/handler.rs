@@ -7,10 +7,9 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::body::Bytes;
 use axum::extract::{MatchedPath, Path, Query, Request, State};
 use axum::http::{header, HeaderName, StatusCode};
-use axum::middleware::{from_fn, Next};
+use axum::middleware::{from_fn_with_state, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::Json;
@@ -24,11 +23,11 @@ use tower_http::timeout::TimeoutLayer;
 
 use crate::config::Config;
 use crate::error::{
-    ApiError, EMPTY_EVENTS, INVALID_BODY, MISSING_GAME_ID, MISSING_STATS_GAME_ID,
+    ApiError, ADMIN_REQUIRED, EMPTY_EVENTS, INVALID_BODY, INVALID_FIELD, MISSING_GAME_ID, MISSING_STATS_GAME_ID,
     TOO_MANY_EVENTS, UNAUTHORIZED,
 };
 use crate::metrics::Metrics;
-use crate::model::{EventBatch, Response as Envelope};
+use crate::model::{Event, EventBatch, Response as Envelope};
 use crate::store::AnalyticsStore;
 use crate::web;
 
@@ -54,21 +53,19 @@ pub struct AppState {
 
 // Middleware ---------------------------------------------------------------
 
-/// API-key gate for write endpoints. A disabled key passes everything through;
-/// otherwise the `X-Game-Key` header must match in constant time.
-async fn require_api_key(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    if state.cfg.auth.api_key.is_empty() {
-        return next.run(req).await;
-    }
-    let provided: &[u8] = match req.headers().get("x-game-key") {
-        Some(value) => value.as_bytes(),
-        None => &[],
-    };
-    let expected = state.cfg.auth.api_key.as_bytes();
-    if bool::from(provided.ct_eq(expected)) {
+/// Gate for the read endpoints: `Authorization: Bearer <ADMIN_KEY>`, compared
+/// in constant time. Without a configured key every read is refused.
+async fn require_admin(State(cfg): State<Arc<Config>>, req: Request, next: Next) -> Response {
+    let expected = cfg.auth.admin_key.as_bytes();
+    let provided = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
+        .unwrap_or_default();
+    if !expected.is_empty() && bool::from(provided.ct_eq(expected)) {
         next.run(req).await
     } else {
-        UNAUTHORIZED.into_response()
+        ADMIN_REQUIRED.into_response()
     }
 }
 
@@ -130,8 +127,10 @@ async fn metrics_endpoint(State(state): State<AppState>) -> Response {
     path = "/games",
     tag = "games",
     responses(
-        (status = 200, description = "List of registered games", body = Envelope)
-    )
+        (status = 200, description = "List of registered games", body = Envelope),
+        (status = 401, description = "Admin key missing or wrong", body = Envelope)
+    ),
+    security(("admin_key" = []))
 )]
 pub async fn list_games(State(state): State<AppState>) -> Response {
     match state.store.list_games().await {
@@ -155,8 +154,10 @@ pub async fn list_games(State(state): State<AppState>) -> Response {
     responses(
         (status = 200, description = "Aggregated game statistics", body = Envelope),
         (status = 422, description = "Missing game_id", body = Envelope),
+        (status = 401, description = "Admin key missing or wrong", body = Envelope),
         (status = 504, description = "Query timed out", body = Envelope)
-    )
+    ),
+    security(("admin_key" = []))
 )]
 pub async fn get_stats(
     State(state): State<AppState>,
@@ -192,8 +193,10 @@ pub async fn get_stats(
     ),
     responses(
         (status = 200, description = "Recent events for the game", body = Envelope),
+        (status = 401, description = "Admin key missing or wrong", body = Envelope),
         (status = 504, description = "Query timed out", body = Envelope)
-    )
+    ),
+    security(("admin_key" = []))
 )]
 pub async fn latest_events(
     State(state): State<AppState>,
@@ -251,7 +254,7 @@ pub async fn ingest_events(
             None => &[],
         };
         let expected = state.cfg.auth.api_key.as_bytes();
-        if bool::from(provided.ct_eq(expected)) == false {
+        if !bool::from(provided.ct_eq(expected)) {
             return UNAUTHORIZED.into_response();
         }
     }
@@ -286,6 +289,9 @@ pub async fn ingest_events(
     }
 
     roll_down(&mut batch, OffsetDateTime::now_utc());
+    if !batch.events.iter().all(Event::fits) {
+        return INVALID_FIELD.into_response();
+    }
     let accepted = batch.events.len();
 
     if let Err(err) = state.store.ensure_game(&batch.game_id).await {
@@ -368,15 +374,18 @@ fn roll_down(batch: &mut EventBatch, now: OffsetDateTime) {
 
 // Router -------------------------------------------------------------------
 
-/// Builds the full application router. The concrete store/config state is
-/// attached by the caller via `.with_state(AppState)`, so route construction
-/// stays free of startup data.
-pub fn router() -> axum::Router<AppState> {
-    let api = axum::Router::new()
+/// Builds the full application router. The store state is attached by the
+/// caller via `.with_state(AppState)`; the config is needed here for the gate
+/// on the read endpoints.
+pub fn router(cfg: Arc<Config>) -> axum::Router<AppState> {
+    let reads = axum::Router::new()
         .route("/games", get(list_games))
-        .route("/events", post(ingest_events))
         .route("/stats", get(get_stats))
         .route("/games/{game_id}/events", get(latest_events))
+        .route_layer(from_fn_with_state(cfg, require_admin));
+    let api = axum::Router::new()
+        .route("/events", post(ingest_events))
+        .merge(reads)
         .layer(TimeoutLayer::with_status_code(StatusCode::GATEWAY_TIMEOUT, Duration::from_secs(30)))
         .layer(SetRequestIdLayer::new(HeaderName::from_static("x-request-id"), MakeRequestUuid));
 
@@ -438,7 +447,7 @@ pub fn spawn_player_drain(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::Event;
+
 
     #[test]
     fn roll_down_fills_empty_event_fields_from_batch() {

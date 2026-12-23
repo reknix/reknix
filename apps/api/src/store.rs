@@ -13,7 +13,6 @@ use anyhow::Context;
 use serde_json::Value;
 use sqlx::postgres::{PgPool, PgPoolOptions};
 use sqlx::{Connection, FromRow, query, query_as, Row};
-use sqlx::postgres::PgRow;
 use time::format_description::well_known::Rfc3339;
 use time::{Date, OffsetDateTime, UtcOffset};
 
@@ -56,6 +55,7 @@ const LIST_DAILY_STATS_SQL: &str = "SELECT created_at::date AS date, COUNT(*)::b
 
 const LATEST_EVENTS_SQL: &str = "SELECT id, game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE game_id = $1 ORDER BY created_at DESC LIMIT $2;";
 const OLD_EVENTS_SQL: &str = "SELECT game_id, session_id, player_id, event_type, params, platform, app_version, os_version, country, created_at FROM analytics.events WHERE created_at < $1 ORDER BY created_at ASC LIMIT $2;";
+const ENSURE_PARTITIONS_SQL: &str = "SELECT analytics.create_event_partition(((now() AT TIME ZONE 'UTC')::date + make_interval(months => i))::date) FROM generate_series(0, 3) AS i;";
 const DELETE_EVENTS_BEFORE_SQL: &str = "DELETE FROM analytics.events WHERE created_at < $1;";
 
 // ---------------------------------------------------------------------------
@@ -348,6 +348,12 @@ impl AnalyticsStore {
             .execute(&self.pool)
             .await?;
         Ok(deleted.rows_affected())
+    }
+
+    /// Makes sure the current month and the next three have a partition.
+    pub async fn ensure_partitions(&self) -> sqlx::Result<()> {
+        query(ENSURE_PARTITIONS_SQL).execute(&self.pool).await?;
+        Ok(())
     }
 
     /// Cheap liveness probe: a real round trip to Postgres.
