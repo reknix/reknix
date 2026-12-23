@@ -117,13 +117,15 @@ jobs:
           # The system libraries a program needs next to the static library. To list them:
           # cargo rustc --release --crate-type staticlib -- --print native-static-libs
           - { os: ubuntu-latest, libs: "-lgcc_s -lutil -lrt -lpthread -lm -ldl -lc" }
-          - { os: macos-latest, libs: "-lSystem -lc -lm" }
           - { os: windows-latest, libs: "kernel32.lib ntdll.lib userenv.lib ws2_32.lib dbghelp.lib synchronization.lib /defaultlib:msvcrt" }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     env:
       LIBS: ${{ matrix.libs }}
-    steps:
+    steps: &sdk-steps
+      - id: started
+        shell: bash
+        run: echo "yes=true" >> "$GITHUB_OUTPUT"
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Format and lint the SDK crates
         if: runner.os == 'Linux'
@@ -170,6 +172,48 @@ jobs:
               if ($LASTEXITCODE) { exit $LASTEXITCODE }
             }
           }
+      - id: passed
+        shell: bash
+        run: echo "yes=true" >> "$GITHUB_OUTPUT"
+
+  # GitHub is sometimes short of ARM Macs and cancels a job that gets none in 15
+  # minutes. The same steps then run on an Intel Mac. The macos job gives the
+  # result: a failure on the ARM Mac still fails CI.
+  sdk-macos-arm:
+    name: sdk (macos, ARM)
+    runs-on: macos-latest
+    timeout-minutes: 15
+    continue-on-error: true
+    outputs:
+      started: ${{ steps.started.outputs.yes }}
+      passed: ${{ steps.passed.outputs.yes }}
+    env: &macos-env
+      LIBS: "-lSystem -lc -lm"
+    steps: *sdk-steps
+
+  sdk-macos-intel:
+    name: sdk (macos, Intel)
+    needs: sdk-macos-arm
+    if: ${{ !cancelled() && needs.sdk-macos-arm.outputs.started != 'true' }}
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    env: *macos-env
+    steps: *sdk-steps
+
+  macos:
+    name: sdk (macos)
+    needs: [sdk-macos-arm, sdk-macos-intel]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      ARM_PASSED: ${{ needs.sdk-macos-arm.outputs.passed }}
+      INTEL: ${{ needs.sdk-macos-intel.result }}
+    steps:
+      - name: One Mac passed
+        run: |
+          echo "ARM passed: ${ARM_PASSED:-no}, Intel: $INTEL"
+          [ "$ARM_PASSED" = true ] || [ "$INTEL" = success ]
 
   # The oldest Godot the add-on supports. The test job uses a newer one.
   godot-oldest:
