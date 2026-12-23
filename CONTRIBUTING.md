@@ -5,7 +5,7 @@ first, so nobody builds something that does not fit.
 
 ## Setup
 
-You need Rust, [Bun](https://bun.sh) and PostgreSQL 18. The
+You need Rust 1.94 or newer, [Bun](https://bun.sh) and PostgreSQL 18. The
 [README](README.md) shows how to start the server and the dashboard.
 
 ## Before you open a pull request
@@ -13,8 +13,8 @@ You need Rust, [Bun](https://bun.sh) and PostgreSQL 18. The
 | Command | What it does |
 | ------- | ------------ |
 | `make fmt` | Formats the Rust and web code |
-| `make lint` | Formatting, common mistakes and types |
-| `make test` | Tests that need no database |
+| `make lint` | Checks Rust and web formatting, Rust mistakes and web types |
+| `make test` | Rust and web tests that need no database |
 | `make gen-api` | Updates the API client. Needed after a change to an endpoint |
 
 The database tests need an empty PostgreSQL 18:
@@ -24,8 +24,21 @@ TEST_DATABASE_URL=postgres://postgres:test@localhost:5432/postgres \
   cargo test --manifest-path apps/api/Cargo.toml -- --include-ignored
 ```
 
-GitHub runs all of this on every pull request, together with the Godot add-on
-against a real server and the Docker install.
+The browser test, `bun run test:e2e` in `apps/web`, needs
+`bunx playwright install chromium`, a server with `ADMIN_KEY=read` that has the built
+dashboard, and a game with events.
+
+`make lint`, `make test` and `make gen-api` run `bun install` first.
+
+On every pull request GitHub checks all of this, with the database tests. It also
+tests the Godot add-on (on Godot 4.4, and against a real server), the C library on
+Linux, Windows and macOS, the dashboard in a browser, and the Docker install (`tests/docker.sh`).
+
+## Releases
+
+Push a tag such as `v1.2.3` on a commit of `main`. GitHub runs all checks, tests
+both images and publishes them. `latest` moves only for the highest version
+without a `-` suffix.
 
 ## Guidelines
 

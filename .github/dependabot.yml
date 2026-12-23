@@ -5,6 +5,10 @@ updates:
     directory: /apps/api
     schedule: { interval: monthly }
     groups: { rust: { patterns: ["*"] } }
+  - package-ecosystem: cargo
+    directories: [/sdks/core, /sdks/c]
+    schedule: { interval: monthly }
+    groups: { sdks: { patterns: ["*"] } }
   - package-ecosystem: bun
     directory: /
     schedule: { interval: monthly }
@@ -19,3 +23,9 @@ updates:
     directory: /
     schedule: { interval: monthly }
     groups: { images: { patterns: ["*"] } }
+  - package-ecosystem: docker-compose
+    directory: /
+    schedule: { interval: monthly }
+    groups: { compose: { patterns: ["*"] } }
+    # A new major PostgreSQL cannot open the old data. That takes a planned upgrade.
+    ignore: [{ dependency-name: postgres, update-types: ["version-update:semver-major"] }]
