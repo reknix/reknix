@@ -135,10 +135,11 @@ impl AnalyticsStore {
 
     /// The most recent events of a game, newest first.
     pub async fn get_latest_events(&self, game_id: &str, limit: i64) -> sqlx::Result<Vec<Event>> {
+        let mut tx = self.reader().await?;
         let rows: Vec<EventRow> = query_as(LATEST_EVENTS_SQL)
             .bind(game_id)
             .bind(limit)
-            .fetch_all(&self.pool)
+            .fetch_all(&mut *tx)
             .await?;
         Ok(rows.into_iter().map(Event::from).collect())
     }

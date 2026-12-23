@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
-use sqlx::{FromRow, query, query_as};
+use sqlx::{FromRow, query, query_as, query_scalar};
 use time::OffsetDateTime;
 
 use super::AnalyticsStore;
@@ -11,6 +11,8 @@ use crate::model::Game;
 
 /// Registers a game row on first sight; refresh the `updated_at` bump.
 const ENSURE_GAME_SQL: &str = "INSERT INTO games.game_registry (game_id) VALUES ($1) ON CONFLICT (game_id) DO UPDATE SET updated_at = now();";
+
+const GAME_EXISTS_SQL: &str = "SELECT EXISTS (SELECT FROM games.game_registry WHERE game_id = $1)";
 
 /// Lists all known games, newest first.
 const LIST_GAMES_SQL: &str = "SELECT g.game_id, g.name, g.created_at, ARRAY(SELECT k.key::text FROM games.write_keys k WHERE k.game_id = g.game_id ORDER BY k.created_at) AS keys FROM games.game_registry g ORDER BY g.created_at DESC;";
@@ -55,25 +57,46 @@ impl WriteKeys {
 }
 
 impl AnalyticsStore {
-    /// Ensures the game exists on the hot path. After the first insert the
-    /// game id is cached and no further writes hit the `games` row.
-    pub async fn ensure_game(&self, game_id: &str) -> sqlx::Result<()> {
-        if self
-            .known_games
+    /// Whether the game is registered. Known ones are answered from memory.
+    pub async fn game_exists(&self, game_id: &str) -> sqlx::Result<bool> {
+        if self.knows(game_id) {
+            return Ok(true);
+        }
+        let exists = query_scalar(GAME_EXISTS_SQL)
+            .bind(game_id)
+            .fetch_one(&self.pool)
+            .await?;
+        if exists {
+            self.remember(game_id);
+        }
+        Ok(exists)
+    }
+
+    fn knows(&self, game_id: &str) -> bool {
+        self.known_games
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .contains(game_id)
-        {
+    }
+
+    fn remember(&self, game_id: &str) {
+        self.known_games
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(game_id.to_owned());
+    }
+
+    /// Ensures the game exists on the hot path. After the first insert the
+    /// game id is cached and no further writes hit the `games` row.
+    pub async fn ensure_game(&self, game_id: &str) -> sqlx::Result<()> {
+        if self.knows(game_id) {
             return Ok(());
         }
         query(ENSURE_GAME_SQL)
             .bind(game_id)
             .execute(&self.pool)
             .await?;
-        self.known_games
-            .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(game_id.to_owned());
+        self.remember(game_id);
         Ok(())
     }
 

@@ -108,7 +108,9 @@ address. Charts are two small components without a library.
 
 ## Config surface
 
-Read from environment variables in `Config::from_env`, validated at startup.
+Read from environment variables in `Config::from_env`, validated at startup. An
+empty value means the default. The server does not start with a value it cannot
+read, such as `EVENT_RETENTION_DAYS=365d`.
 
 | Variable               | Default                                                            | Meaning                                  |
 | ---------------------- | ------------------------------------------------------------------ | ---------------------------------------- |
@@ -122,7 +124,7 @@ Read from environment variables in `Config::from_env`, validated at startup.
 | `DB_MAX_OPEN_CONNS`    | `25`                                                               | Max open connections                     |
 | `DB_MAX_IDLE_CONNS`    | `10`                                                               | Max idle connections                     |
 | `DB_CONN_MAX_LIFETIME` | `30m`                                                              | Connection max lifetime                  |
-| `EVENT_RETENTION_DAYS` | `90`                                                               | Retention window (days)                  |
+| `EVENT_RETENTION_DAYS` | `90`                                                               | Days to keep events and sessions. Older ones are deleted. 0 keeps them forever |
 | `STORAGE_ENDPOINT`     | `""` (empty disables archival)                                     | S3-compatible endpoint URL               |
 | `STORAGE_BUCKET`       | `analytics`                                                        | Object-storage bucket                    |
 | `STORAGE_ACCESS_KEY`   | `""`                                                               | Credential access key                    |

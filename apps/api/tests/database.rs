@@ -243,7 +243,19 @@ async fn event_pages_show_types_days_and_params() {
     .await;
     assert_eq!(
         types["data"],
-        json!([{"event_type": "end", "count": 3}, {"event_type": "start", "count": 3}])
+        json!([{"event_type": "end", "count": 4}, {"event_type": "start", "count": 3}]),
+        "a time far ahead counts as now"
+    );
+    let (_, latest) = call(
+        &app,
+        get("/api/v1/games/t-events/events?limit=1", "Bearer read"),
+    )
+    .await;
+    assert!(
+        !latest["data"][0]["timestamp"]
+            .as_str()
+            .unwrap()
+            .starts_with("2099")
     );
 
     let (_, body) = call(
@@ -255,7 +267,7 @@ async fn event_pages_show_types_days_and_params() {
     )
     .await;
     let detail = &body["data"];
-    assert_eq!(detail["sampled"], 3);
+    assert_eq!(detail["sampled"], 4);
     assert_eq!(
         detail["daily"]
             .as_array()
@@ -263,7 +275,7 @@ async fn event_pages_show_types_days_and_params() {
             .iter()
             .map(|day| day["count"].as_i64().unwrap())
             .sum::<i64>(),
-        3
+        4
     );
     assert_eq!(detail["params"][0]["numbers"]["max"], 2.0);
     assert_eq!(
@@ -479,13 +491,62 @@ async fn too_much_data_gets_a_429_with_the_time_to_wait() {
         StatusCode::OK
     );
 
-    let res = app.clone().oneshot(get("/metrics", "")).await.unwrap();
+    let (status, _) = call(&app, get("/metrics", "")).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let res = app
+        .clone()
+        .oneshot(get("/metrics", "Bearer read"))
+        .await
+        .unwrap();
     let text =
         String::from_utf8(res.into_body().collect().await.unwrap().to_bytes().to_vec()).unwrap();
     assert!(
         text.contains(r#"method="POST",route="/api/v1/events",status="429"} 2"#),
         "{text}"
     );
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn short_events_and_new_games_have_a_price() {
+    let batch = |game: &str, count: usize| {
+        let events = vec![json!({"event_type": "a"}); count];
+        post(json!({"game_id": game, "events": events}), "write")
+    };
+    let (app, store) = app_with("read", |cfg| cfg.limits.game_mb_per_day = 1).await;
+    store.ensure_game("t-day").await.unwrap();
+    // 100 events count as 50 KB, however short they are.
+    for _ in 0..20 {
+        assert_eq!(call(&app, batch("t-day", 100)).await.0, StatusCode::OK);
+    }
+    assert_eq!(
+        call(&app, batch("t-day", 100)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+
+    // API_KEY adds a few games, not thousands. Games that exist are not affected.
+    let run = uuid::Uuid::new_v4().simple().to_string();
+    for i in 0..20 {
+        let game = format!("t-new-{run}-{i}");
+        assert_eq!(call(&app, batch(&game, 1)).await.0, StatusCode::OK);
+    }
+    let one_more = format!("t-new-{run}-20");
+    assert_eq!(
+        call(&app, batch(&one_more, 1)).await.0,
+        StatusCode::TOO_MANY_REQUESTS
+    );
+    let old = format!("t-new-{run}-0");
+    assert_eq!(call(&app, batch(&old, 1)).await.0, StatusCode::OK);
+    let (restarted, _) = self::app("read").await;
+    assert_eq!(call(&restarted, batch(&old, 1)).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
+#[ignore = "needs TEST_DATABASE_URL"]
+async fn an_answer_carries_its_request_id() {
+    let (app, _) = app("read").await;
+    let res = app.oneshot(post(one_event("t-id"), "write")).await.unwrap();
+    assert!(res.headers().contains_key("x-request-id"));
 }
 
 #[tokio::test]
@@ -507,7 +568,6 @@ async fn events_the_database_cannot_store_are_refused_as_a_client_error() {
         json!({"event_type": "a", "country": "too long to fit"}),
         json!({"event_type": ".."}),
         json!({"event_type": "a", "params": {"text": "x".repeat(9000)}}),
-        json!({"event_type": "a", "timestamp": "9999-12-31T23:59:59-23:59"}),
         json!({"event_type": "a", "timestamp": "0000-01-01T00:00:00Z"}),
     ] {
         let body = json!({"game_id": "t-limits", "events": [event]});
@@ -541,13 +601,14 @@ async fn only_one_instance_leads_and_the_next_takes_over() {
 #[tokio::test]
 #[ignore = "needs TEST_DATABASE_URL"]
 async fn a_month_with_rows_in_the_default_partition_still_gets_its_own() {
-    let (app, store) = app("read").await;
-    let body = json!({"game_id": "t-months", "events": [
-        {"event_type": "late", "timestamp": "2031-05-31T23:59:59Z"},
-        {"event_type": "next_month", "timestamp": "2031-06-01T00:00:00Z"}]});
-    assert_eq!(call(&app, post(body, "write")).await.0, StatusCode::OK);
-
-    let mut db = PgConnection::connect(&dsn()).await.unwrap();
+    let (_, store) = app("read").await;
+    let mut db = fresh("t-months").await;
+    // Older versions stored such events. Now the server's time replaces theirs.
+    store.ensure_game("t-months").await.unwrap();
+    sqlx::query("INSERT INTO analytics.events (game_id, event_type, created_at) VALUES ('t-months', 'late', '2031-05-31T23:59:59Z'), ('t-months', 'next_month', '2031-06-01T00:00:00Z')")
+        .execute(&mut db)
+        .await
+        .unwrap();
     for _ in 0..2 {
         sqlx::query("SELECT analytics.create_event_partition('2031-05-10')")
             .execute(&mut db)
