@@ -39,11 +39,20 @@ export function ticks(max: number, whole: boolean) {
   return Array.from({ length: Math.ceil(max / step - 1e-9) + 1 }, (_, i) => i * step);
 }
 
+/** Whether bucket `i` also holds everything above it. */
+const open = ({ buckets, step, max }: NumberSummary, i: number) =>
+  i === buckets.length - 1 && max >= buckets[i].from + step;
+
+/** Under the column of bucket `i`: "20", or "180+" when it is open. */
+export const edge = (numbers: NumberSummary, i: number) =>
+  near(numbers.buckets[i].from, numbers.step) + (open(numbers, i) ? "+" : "");
+
 /** What bucket `i` holds: "3", "20 to 40" or "180 and more". */
-export function bucket({ buckets, step, max, whole }: NumberSummary, i: number) {
+export function bucket(numbers: NumberSummary, i: number) {
+  const { buckets, step, whole } = numbers;
   // Adding steps leaves a rest such as 5e-17 where 0 is meant.
   const from = Math.abs(buckets[i].from) < step / 1000 ? 0 : buckets[i].from;
-  if (i === buckets.length - 1 && max >= from + step) return `${exact.format(from)} and more`;
+  if (open(numbers, i)) return `${exact.format(from)} and more`;
   if (step === 1 && whole) return exact.format(from);
   return `${exact.format(from)} to ${exact.format(from + step)}`;
 }
