@@ -122,10 +122,16 @@ fn describe(mut numbers: Vec<(f64, u32)>) -> Option<NumberSummary> {
     let whole = numbers.iter().all(|(n, _)| n.fract() == 0.0);
     let step = step((high - min) / MAX_BUCKETS, whole);
     let start = (min / step).floor() * step;
-    let last = (((high - start) / step).floor()).max(0.0) as usize;
+    let index = |number: f64| ((number - start) / step).floor().max(0.0);
+    // They still get their own buckets when there is room.
+    let last = if index(max) <= MAX_BUCKETS {
+        index(max)
+    } else {
+        index(high)
+    } as usize;
     let mut buckets: Vec<(i64, HashSet<u32>)> = vec![Default::default(); last + 1];
     for (number, player) in &numbers {
-        let bucket = &mut buckets[(((number - start) / step).floor() as usize).min(last)];
+        let bucket = &mut buckets[(index(*number) as usize).min(last)];
         bucket.0 += 1;
         bucket.1.insert(*player);
     }
@@ -220,6 +226,18 @@ mod tests {
             (20.0, 10, 1e300)
         );
         assert_eq!(seconds.buckets.iter().map(|b| b.count).sum::<i64>(), 201);
+    }
+
+    #[test]
+    fn rare_high_values_keep_their_bucket_when_there_is_room() {
+        let mut levels: Vec<_> = (0..500)
+            .map(|i| ("p", json!({"level": 1 + i % 5})))
+            .collect();
+        levels.push(("q", json!({"level": 7})));
+        let params = summarize(levels);
+        let buckets = &params[0].numbers.as_ref().unwrap().buckets;
+        let counts: Vec<_> = buckets.iter().map(|b| (b.from, b.count)).collect();
+        assert_eq!(counts[4..], [(5.0, 100), (6.0, 0), (7.0, 1)]);
     }
 
     #[test]

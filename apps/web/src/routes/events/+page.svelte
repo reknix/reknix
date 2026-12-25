@@ -5,7 +5,7 @@
   import Card from "#lib/components/Card.svelte";
   import ColumnChart from "#lib/components/ColumnChart.svelte";
   import { change } from "#lib/filter.ts";
-  import { bucket, day, near, number } from "#lib/format.ts";
+  import { bucket, day, edge, number } from "#lib/format.ts";
 
   let { data } = $props();
 
@@ -17,8 +17,8 @@
   const count = $derived(data.detail?.daily.reduce((sum, row) => sum + row.count, 0) ?? 0);
   const rows = (counts: { name: string; count: number }[]) => counts.map(({ name, count }) => ({ name, value: count }));
   const columns = (numbers: NumberSummary) =>
-    numbers.buckets.map(({ from, count, players }, i) => ({
-      label: near(from, numbers.step),
+    numbers.buckets.map(({ count, players }, i) => ({
+      label: edge(numbers, i),
       title: bucket(numbers, i),
       values: [count],
       note: `${number(players)} ${players === 1 ? "player" : "players"}`,
