@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { bucket, day, duration, near, number, percent, ticks } from "./format";
+import { bucket, day, duration, edge, near, number, percent, ticks } from "./format";
 
 test("numbers and days are short and readable", () => {
   expect([number(0), number(1284), number(12_940), number(3.14159)]).toEqual(["0", "1,284", "12.9K", "3.1"]);
@@ -35,6 +35,8 @@ test("bucket names say what is inside", () => {
   expect(bucket(summary(1, 3, 1, 2, 3), 2)).toBe("3");
   expect(bucket(summary(20, 39, 0, 20), 1)).toBe("20 to 40");
   expect(bucket(summary(20, 900, 0, 20), 1)).toBe("20 and more");
+  expect(edge(summary(20, 900, 0, 20), 1)).toBe("20+");
+  expect(edge(summary(20, 39, 0, 20), 1)).toBe("20");
   expect(bucket(summary(0.1, 0.35, 0.1 + 0.2), 0)).toBe("0.3 to 0.4");
   // Whole largest value, but 2.5 was sent too: the bucket is not just "2".
   expect(bucket({ ...summary(1, 4, 2, 3), whole: false }, 0)).toBe("2 to 3");
