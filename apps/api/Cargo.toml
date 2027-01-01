@@ -13,7 +13,7 @@ keywords = ["analytics", "events", "telemetry", "ingest"]
 categories = ["web-programming::http-server"]
 
 [target.'cfg(target_env = "musl")'.dependencies]
-mimalloc = { version = "0.1", default-features = false, features = ["secure"] }
+mimalloc = { version = "3.7", default-features = false, features = ["secure"] }
 
 [dependencies]
 anyhow = "1.0"
